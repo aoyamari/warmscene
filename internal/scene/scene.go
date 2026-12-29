@@ -1,0 +1,301 @@
+// Package scene puts the parts together: it opens points, says what changed between two of them, and names each change:
+// the process a page belonged to, the file a block belongs to.
+package scene
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/aoyamari/warmscene/internal/chain"
+	"github.com/aoyamari/warmscene/internal/ext4"
+	"github.com/aoyamari/warmscene/internal/guest"
+	"github.com/aoyamari/warmscene/internal/pool"
+)
+
+// Source is where a worker keeps what Warmscene reads. Nothing in it is ever written.
+type Source struct {
+	Pool   string // the pool file
+	Record string // the worker's copy of the cluster's record
+}
+
+// Worker is where virtax-worker 0.1.24 keeps them.
+var Worker = Source{Pool: "/var/lib/virtax/pool.img", Record: "/var/lib/virtax/worker"}
+
+// Moment is one point, opened.
+type Moment struct {
+	ID     string
+	Point  *chain.Point
+	Memory []*pool.Space
+	Disks  []*Disk
+
+	Kernel       *guest.Kernel
+	KernelReason string // why there is none
+}
+
+// Disk is a disk of a point and the filesystem on it, if it has one Warmscene can read.
+type Disk struct {
+	*pool.Space
+	FS     *ext4.FS
+	Reason string // why there is none
+	Mount  string
+}
+
+// Timer notes how long each stage took.
+type Timer struct {
+	last   time.Time
+	Stages []Stage
+}
+
+// Stage is one part of the work.
+type Stage struct {
+	Name    string  `json:"name"`
+	Seconds float64 `json:"seconds"`
+}
+
+func newTimer() *Timer { return &Timer{last: time.Now()} }
+
+func (t *Timer) done(name string) {
+	now := time.Now()
+	t.Stages = append(t.Stages, Stage{name, float64(now.Sub(t.last).Milliseconds()) / 1000})
+	t.last = now
+}
+
+// Open opens points, oldest first. It refuses points that are not one chain.
+func Open(from Source, ids []string, timer *Timer) (*pool.Pool, []*Moment, error) {
+	points, err := chain.Read(from.Record, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	order, err := chain.Order(points)
+	if err != nil {
+		return nil, nil, err
+	}
+	timer.done("order")
+	p, err := pool.Open(from.Pool)
+	if err != nil {
+		return nil, nil, err
+	}
+	timer.done("pool")
+	var out []*Moment
+	for _, id := range order {
+		m := &Moment{ID: id, Point: points[id]}
+		for _, r := range m.Point.Memory {
+			s, err := p.Memory(r.At, r.Size, r.Layers)
+			if err != nil {
+				p.Close()
+				return nil, nil, err
+			}
+			m.Memory = append(m.Memory, s)
+		}
+		for _, d := range m.Point.Disks {
+			s, err := p.Disk(d.Name, d.Size, d.Layers)
+			if err != nil {
+				p.Close()
+				return nil, nil, err
+			}
+			m.Disks = append(m.Disks, &Disk{Space: s})
+		}
+		out = append(out, m)
+	}
+	timer.done("layers")
+	return p, out, nil
+}
+
+// Explain reads the guest's kernel and filesystems. What cannot be read is left unnamed, with the reason: a kernel or
+// a filesystem that is not known is no error, and is never guessed at. Damaged data is an error.
+func (m *Moment) Explain(p *pool.Pool) error {
+	state, err := p.State(m.ID)
+	if err != nil {
+		return err
+	}
+	var regions []guest.Region
+	for _, s := range m.Memory {
+		regions = append(regions, guest.Region{At: s.At, Size: s.Size, ReaderAt: s})
+	}
+	m.Kernel, err = guest.Open(regions, state)
+	if errors.Is(err, guest.ErrUnknown) {
+		m.KernelReason, err = err.Error(), nil
+	}
+	if err != nil {
+		return err
+	}
+	for i, d := range m.Disks {
+		d.FS, err = ext4.Open(d, d.Size)
+		if errors.Is(err, ext4.ErrUnsupported) {
+			d.Reason, d.FS, err = err.Error(), nil, nil
+		}
+		if err != nil {
+			return fmt.Errorf("disk %s: %w", d.Name, err)
+		}
+		if d.FS != nil {
+			d.Mount = d.FS.LastMounted
+		}
+		if m.Kernel != nil {
+			// Virtax gives a machine its disks in the point's order: vda, vdb and so on.
+			if where, ok := m.Kernel.Mounts()[device(i)]; ok {
+				d.Mount = where
+			}
+		}
+	}
+	return nil
+}
+
+func device(i int) string { return "vd" + string(rune('a'+i)) }
+
+// Page is a page whose bytes changed.
+type Page struct {
+	pool.Change        // At is its place in the machine's memory as the point keeps it
+	Address     uint64 // where the guest sees it, in its physical memory
+	Was, Now    guest.Page
+}
+
+// Block is a block of a disk whose bytes changed.
+type Block struct {
+	pool.Change
+	Was, Now []ext4.Owner
+}
+
+// DiskDiff is what changed on one disk.
+type DiskDiff struct {
+	Name, Mount, Reason string
+	Compared            pool.Compared
+	Blocks              []Block
+	before, after       *Disk
+}
+
+// Diff is everything that changed between two points.
+type Diff struct {
+	A, B     *Moment
+	Compared pool.Compared
+	Pages    []Page
+	Disks    []*DiskDiff
+	Stages   []Stage
+}
+
+// Compare says what changed between two points, and what each change was.
+func Compare(from Source, a, b string) (*Diff, error) {
+	timer := newTimer()
+	p, moments, err := Open(from, []string{a, b}, timer)
+	if err != nil {
+		return nil, err
+	}
+	defer p.Close()
+	if moments[0].ID != a {
+		return nil, fmt.Errorf("%s was captured after %s: give the older point first", a, b)
+	}
+	return compare(p, moments[0], moments[1], timer)
+}
+
+func compare(p *pool.Pool, a, b *Moment, timer *Timer) (*Diff, error) {
+	d := &Diff{A: a, B: b}
+	var pages []pool.Change
+	for i := range a.Memory {
+		changes, how, err := pool.Diff(a.Memory[i], b.Memory[i])
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, changes...)
+		d.Compared.SharedLayers = how.SharedLayers
+		d.Compared.Candidates += how.Candidates
+		d.Compared.Read += how.Read
+	}
+	timer.done("memory")
+	for i := range a.Disks {
+		changes, how, err := pool.Diff(a.Disks[i].Space, b.Disks[i].Space)
+		if err != nil {
+			return nil, err
+		}
+		dd := &DiskDiff{Name: a.Disks[i].Name, Compared: how, before: a.Disks[i], after: b.Disks[i]}
+		for _, c := range changes {
+			dd.Blocks = append(dd.Blocks, Block{Change: c})
+		}
+		d.Disks = append(d.Disks, dd)
+	}
+	timer.done("disks")
+
+	failed := make(chan error, 2)
+	for _, m := range []*Moment{a, b} {
+		go func() { failed <- m.Explain(p) }()
+	}
+	if err := errors.Join(<-failed, <-failed); err != nil {
+		return nil, err
+	}
+	timer.done("guest")
+	for _, c := range pages {
+		x := Page{Change: c}
+		x.Was, _ = a.what(c.At)
+		x.Now, x.Address = b.what(c.At)
+		d.Pages = append(d.Pages, x)
+	}
+	for i := range d.Pages {
+		a.settle(d.Pages[i].Was.File)
+		b.settle(d.Pages[i].Now.File)
+	}
+	for _, m := range []*Moment{a, b} {
+		if m.Kernel != nil && m.Kernel.Failed() != nil {
+			return nil, m.Kernel.Failed()
+		}
+	}
+	for _, dd := range d.Disks {
+		dd.Mount, dd.Reason = dd.after.Mount, dd.after.Reason
+		for i := range dd.Blocks {
+			if fs := dd.before.FS; fs != nil {
+				dd.Blocks[i].Was = fs.Owners(dd.Blocks[i].At, pool.PageSize)
+			}
+			if fs := dd.after.FS; fs != nil {
+				dd.Blocks[i].Now = fs.Owners(dd.Blocks[i].At, pool.PageSize)
+			}
+		}
+	}
+	timer.done("names")
+	d.Stages = timer.Stages
+	return d, nil
+}
+
+// what says what a page was, from its place in the machine's memory, and gives its guest physical address.
+func (m *Moment) what(kept uint64) (guest.Page, uint64) {
+	if m.Kernel == nil {
+		return guest.Page{}, 0
+	}
+	at, ok := m.Kernel.Address(kept)
+	if !ok {
+		return guest.Page{Kind: guest.KindKernel}, 0
+	}
+	return m.Kernel.What(at / pool.PageSize), at
+}
+
+// settle gives a cached file its full path when only the disk's own notes say where its filesystem is mounted.
+func (m *Moment) settle(c *guest.Cached) {
+	if c == nil || c.Placed {
+		return
+	}
+	for i, d := range m.Disks {
+		if c.Device == device(i) && strings.HasPrefix(c.Path, "/") {
+			c.Path, c.Placed = at(d.Mount, c.Path), true
+		}
+	}
+}
+
+// at gives a path from the root of the machine.
+func at(mount, path string) string { return filepath.Join("/", mount, path) }
+
+// Kernel opens the guest kernel of one point.
+func Kernel(from Source, id string) (*guest.Kernel, func(), error) {
+	p, moments, err := Open(from, []string{id}, newTimer())
+	if err != nil {
+		return nil, nil, err
+	}
+	m := moments[0]
+	if err := m.Explain(p); err != nil {
+		p.Close()
+		return nil, nil, err
+	}
+	if m.Kernel == nil {
+		p.Close()
+		return nil, nil, errors.New(m.KernelReason)
+	}
+	return m.Kernel, func() { p.Close() }, nil
+}

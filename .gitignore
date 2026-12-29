@@ -1,0 +1,9 @@
+/bin/
+/dist/
+*.img
+*.pem
+*.key
+api-key
+.virtax-state/
+cluster.toml
+evidence/
