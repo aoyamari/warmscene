@@ -1,0 +1,147 @@
+{
+ "about": "The counts behind the table \"Whether the names are right\" in README.md, taken from the result files the tests wrote.",
+ "machines": [
+  {
+   "machine": "512 MiB",
+   "markedPagesOfProcesses": 544,
+   "markedPagesOfFiles": 4296,
+   "markedPagesWrong": 0,
+   "changedBlocksAgainstDebugfs": 4398,
+   "changedBlocksWrong": 0,
+   "ofThoseMarkedBlocks": 4286,
+   "markedBlocksWrong": 0,
+   "pagesAgainstPagemap": 88301,
+   "pagesAgainstPagemapWrong": 0,
+   "guestKernelsNamed": 8,
+   "guestKernelsAsked": 8
+  },
+  {
+   "machine": "4 GiB",
+   "markedPagesOfProcesses": 544,
+   "markedPagesOfFiles": 4296,
+   "markedPagesWrong": 0,
+   "changedBlocksAgainstDebugfs": 4402,
+   "changedBlocksWrong": 0,
+   "ofThoseMarkedBlocks": 4286,
+   "markedBlocksWrong": 0,
+   "pagesAgainstPagemap": 547093,
+   "pagesAgainstPagemapWrong": 0,
+   "guestKernelsNamed": 8,
+   "guestKernelsAsked": 8
+  },
+  {
+   "machine": "512 MiB, grown by 1 GiB while it ran",
+   "markedPagesOfProcesses": 544,
+   "markedPagesOfFiles": 4296,
+   "markedPagesWrong": 0,
+   "changedBlocksAgainstDebugfs": 4401,
+   "changedBlocksWrong": 0,
+   "ofThoseMarkedBlocks": 4286,
+   "markedBlocksWrong": 0,
+   "pagesAgainstPagemap": 22620,
+   "pagesAgainstPagemapWrong": 0,
+   "guestKernelsNamed": 8,
+   "guestKernelsAsked": 8
+  }
+ ],
+ "endedPrograms": [
+  {
+   "run": 1,
+   "pages": 9903,
+   "compared": 9391,
+   "wrong": 0
+  },
+  {
+   "run": 1,
+   "pages": 18096,
+   "compared": 17905,
+   "wrong": 0
+  },
+  {
+   "run": 2,
+   "pages": 9902,
+   "compared": 9902,
+   "wrong": 0
+  },
+  {
+   "run": 2,
+   "pages": 18096,
+   "compared": 17206,
+   "wrong": 0
+  },
+  {
+   "run": 3,
+   "pages": 9902,
+   "compared": 8755,
+   "wrong": 0
+  },
+  {
+   "run": 3,
+   "pages": 18096,
+   "compared": 16463,
+   "wrong": 0
+  },
+  {
+   "run": 4,
+   "pages": 9903,
+   "compared": 9903,
+   "wrong": 0
+  },
+  {
+   "run": 4,
+   "pages": 18096,
+   "compared": 18075,
+   "wrong": 0
+  },
+  {
+   "run": 5,
+   "pages": 9903,
+   "compared": 9901,
+   "wrong": 0
+  },
+  {
+   "run": 5,
+   "pages": 18094,
+   "compared": 18050,
+   "wrong": 0
+  },
+  {
+   "run": 6,
+   "pages": 9902,
+   "compared": 9810,
+   "wrong": 0
+  },
+  {
+   "run": 6,
+   "pages": 18096,
+   "compared": 18032,
+   "wrong": 0
+  },
+  {
+   "run": 7,
+   "pages": 9903,
+   "compared": 9870,
+   "wrong": 0
+  },
+  {
+   "run": 7,
+   "pages": 18096,
+   "compared": 18093,
+   "wrong": 0
+  }
+ ],
+ "foldersWithOneByteChanged": {
+  "tried": 70,
+  "refused": 70
+ },
+ "pagesInTheDiffsHeldAgainstTheEvidence": {
+  "512 MiB": {
+   "P0 to P1": 10071,
+   "P1 to P2": 1340
+  },
+  "2048 MiB": {
+   "P0 to P1": 10528,
+   "P1 to P2": 1747
+  }
+ }
+}

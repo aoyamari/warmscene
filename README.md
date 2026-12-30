@@ -29,6 +29,7 @@ You need a worker with **virtax 0.1.24**, root on it, and a machine that boots v
 disk. That is what virtax gives any image you run. [Limits](#limits) says why it is that strict.
 
 ```sh
+git clone https://github.com/aoyamari/warmscene && cd warmscene
 CGO_ENABLED=0 go build -trimpath -o warmscene ./cmd/warmscene     # Go 1.27, no other dependency
 
 # root, but with your vx and your cluster: sudo alone keeps neither
@@ -39,24 +40,31 @@ asroot ./warmscene seal --points 3 --every 30s MACHINE evidence   # capture thre
 asroot ./warmscene diff --in evidence P0 P1                       # what changed from the first to the second
 asroot ./warmscene open --in evidence P1                          # a shell in the machine as it was then
 asroot ./warmscene report evidence report.html                    # a map of it all, for any browser, offline
-asroot ./warmscene verify evidence SEAL                           # on any computer; SEAL is what seal printed
+asroot ./warmscene verify evidence SEAL                           # SEAL is what seal printed; needs no root elsewhere
 ```
 
 `seal` and `open` talk to the cluster through `vx`, which reads the cluster's address from `VIRTAX_API` and a key from
-`VIRTAX_API_KEY`. Points you already have work too, by their IDs: `warmscene diff POINT POINT`. The evidence and the
-drawing belong to root. To look at the drawing on another computer, take a copy: `sudo cat report.html > copy.html`.
+`VIRTAX_API_KEY`. Points you already have work too, by their IDs: `warmscene diff POINT POINT`. The points `seal` captured
+stay in the cluster until you remove them: `vx point remove POINT`. The evidence and the drawing belong to root. To look
+at the drawing on another computer, take a copy: `sudo cat report.html > copy.html`.
+
+If the folder has been out of your hands, **run `verify` first**. `diff --in`, `open --in` and `report` check that the
+files are the ones its manifest lists, and refuse a folder that leads anywhere outside itself. Only `verify` is told
+the seal, so only `verify` can say that the manifest is the one that was sealed.
 
 With `--quiet A,B`, two points between which nothing special happened, `diff` moves what always changes in this machine
 below a line marked *background*. It never leaves anything out: every page and block that changed is counted in exactly
 one row. `report` takes `--quiet` too.
 
-With `--hide-ids`, any command shortens the cluster's IDs in what it prints or draws (`mch_…`), so that it can be shown
-to others. The evidence keeps them.
+With `--hide-ids`, any command shortens the cluster's IDs in what it prints or draws (`mch_…`). It hides those and nothing
+else: addresses, paths, and the names and arguments of programs stay, and so does whatever a command prints in a machine
+that `open` runs. The evidence keeps the IDs too.
 
 ## An incident, from start to end
 
 This one is staged, and you can stage it yourself: `asroot python3 demo/rehearse.py FOLDER` takes about four minutes,
-and the same with `--remove` for the folder cleans up. A small shop takes orders in a machine of 512 MiB. Two points of
+and the same with `--remove` for the folder cleans up. It builds its machine from a public image and three Debian
+packages, so the worker needs the internet for it. A small shop takes orders in a machine of 512 MiB. Two points of
 it were captured as a matter of routine. Then someone comes in through a hole in the shop, and payouts go to another
 account. The shop's owner runs one command, and between the two moments it captures, the intruder cleans up and leaves:
 
@@ -128,8 +136,8 @@ reads just those.
 | Whose block it is | The ext4 filesystem on the point's disk, with its journal applied in memory |
 
 What Warmscene does not know, it does not name. A kernel that does not print, byte for byte, the line of a known build
-gets no process names at all, and the reason is printed. A damaged segment or a broken chain is an error, never a
-shorter answer.
+gets no process names at all, and the reason is printed. A damaged segment, a broken chain, or a point that does not
+hold all of its machine's memory is an error, never a shorter answer.
 
 What the record says about a point is remembered in `/run/warmscene`, so that the next comparison does not read the
 whole record again. It is used only while the record's journal has named neither that point nor its disks since.
@@ -137,7 +145,8 @@ whole record again. It is used only while the record's journal has named neither
 The sealed folder is described in [FORMAT.md](FORMAT.md). The checker in `internal/verify` was written from that page
 and shares no code with the program that writes the folder; a test keeps it so.
 
-The drawing is one file with no address in it, and a policy that lets a browser load nothing else. Its names come from a
+The drawing is one file that loads nothing: there is no URL in it, and a policy that lets a browser fetch nothing else.
+Its names come from a
 machine an intruder may have had, so they are only ever text, there and in the terminal. A program that hides terminal
 codes in its name, to erase its own line, gets that name printed in quotes with the codes spelled out.
 
@@ -159,7 +168,7 @@ of commit `932b9b6`, and the speed of the disk was checked before each one:
 All of them gave the same pages with the same hashes.
 
 **Time to seal** three points, captured 30 seconds apart, in four runs, three of them with an earlier build. The disk
-was not checked before these. The copy ran at 61 to 84 MiB/s, and takes longer on a slower disk.
+was not checked before these. Copying the layers takes longer on a slower one.
 
 | | 512 MiB | 2 GiB |
 |---|---|---|
@@ -181,13 +190,14 @@ it found all of it in both. The disk read 80 to 154 MiB/s around the comparisons
 | Lines above the background when it came, and when it left | 16 and 7 | 18 and 7 |
 
 **Whether the names are right**, against sources that share no code with Warmscene. The fifth row is of seven runs on a
-machine of 512 MiB. The others are of one full run on machines of 512 MiB to 4 GiB, one of them grown while it ran:
+machine of 512 MiB. The others are of one full run on machines of 512 MiB to 4 GiB, one of them grown while it ran. The
+counts, machine by machine and run by run, are in [docs/counts.json](docs/counts.json):
 
 | What was checked | Against | Checked | Wrong |
 |---|---|---|---|
 | The process and the address of a page | marks the test wrote | 1,632 pages | 0 |
 | The file and the block of a page | marks the test wrote | 12,888 pages | 0 |
-| The use of every changed block of disk | `debugfs` | 13,201 blocks | 0 |
+| The file a changed block of disk belongs to, or that it has none | `debugfs` | 13,201 blocks | 0 |
 | Every page of four processes on each machine | the guest's `/proc/PID/pagemap` | 658,014 pages | 0 |
 | What became of the memory of programs that ended | the guest's `/proc/kpageflags` | 191,356 of 195,988 pages | 0 |
 | A sealed folder with one byte changed | must be refused | 70 folders | 0 |
@@ -196,6 +206,10 @@ For the 4,632 pages left out of the fifth row there was nothing to check against
 two times it was asked, or its kernel does not say what such a page is for, as with free pages a processor keeps for
 itself. In one of the seven runs that was more than a tenth of one program's pages, so by the rule set before, that run
 **failed**.
+
+**The zeros are of what is in this table, and of nothing else.** The marked pages and blocks were made by the test, and
+the pages of processes are of the few it asked about. What Warmscene calls the kernel's own, its objects, stacks, page
+tables, disk buffers and free pages, was never held against another source.
 
 ## Limits
 
@@ -222,6 +236,30 @@ itself. In one of the seven runs that was more than a tenth of one program's pag
   the sealing, Warmscene cannot notice.
 - If the machine is busy while a point is captured, a small share of pages is caught in between: the page and the
   kernel's note about it are of different instants. With the workload held still at the capture there were none.
+
+**Some of our own tests could have passed with nothing to test.** They were not run again, so this is what is known:
+
+- That the guest's kernel was recognised, that blocks agree with `debugfs`, and that a diff of the evidence is the diff
+  of the pool: these checks would pass on an empty list. The results that were kept have the counts, in
+  [docs/counts.json](docs/counts.json), and the lists were not empty.
+- The same diff once more after the cluster's points were gone: no count was kept. It was held against the change lists
+  inside the evidence, which had been counted just before.
+- That the faster ways of comparing in the table of times gave the same names as the one before: this would pass if none
+  gave any. What was kept is one fingerprint of the pages and their names together, so it does not show that there were
+  names.
+- That the drawing has no URL in it: the check of the staged incident looked at the page only up to its data, and not at
+  the script after it. A unit test looks at all of the page.
+
+**What it does with files that were made to mislead it.** It refuses evidence with links in it, names that lead out of
+the folder, and sizes that cannot be, and there are tests for each. It sets no limit to the time it takes: whoever has
+root in a machine can build page tables that take very long to walk, and more memory than the worker has. Between two
+points it looks at 512 GiB of written pages at most, and refuses more. The journal of the cluster's record has checksums
+that Warmscene does not check when it decides whether a remembered answer is still good.
+
+**What stays behind when it is cut off.** Stopped with Ctrl-C, `seal` and `open` undo what they began. Killed outright,
+`seal` leaves a folder named `FOLDER.partial`, a copy of the record can stay in `/dev/shm`, and `open` leaves its copy of
+the machine, with disks and a network that all have names beginning with `warmscene-open-`. A file that `--json` or
+`report` could not write to its end, on a full disk, can stay there too.
 
 **Secrets.**
 
