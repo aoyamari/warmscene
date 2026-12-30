@@ -115,7 +115,7 @@ func (fs *FS) parse(number uint32, b []byte) *Inode {
 
 // readInodes finds every inode in use and the blocks each one has.
 func (fs *FS) readInodes() error {
-	fs.inodes, fs.owned, fs.shared = map[uint32]*Inode{}, nil, map[uint64][]*Inode{}
+	fs.inodes, fs.owned, fs.shared, fs.trees = map[uint32]*Inode{}, nil, map[uint64][]*Inode{}, nil
 	unusedKnown := fs.ro&(roGdtCsum|roMetadataCsum) != 0
 	perBlock := fs.BlockSize / fs.inodeSize
 	for g, x := range fs.groups {
@@ -187,6 +187,9 @@ func (fs *FS) mapInode(n *Inode, give func(span)) error {
 	}
 	for i := uint64(0); i < 12; i++ {
 		if b := uint64(le.Uint32(n.body[i*4:])); b != 0 {
+			if b >= fs.Blocks {
+				return unsupported("inode %d points past the end of the disk", n.Number)
+			}
 			give(span{b, 1, i, kind, n, false})
 		}
 	}
@@ -206,15 +209,28 @@ func (fs *FS) mapInode(n *Inode, give func(span)) error {
 	return nil
 }
 
-func (fs *FS) pointers(n *Inode, at uint64, depth int, logical uint64, kind Kind, give func(span)) error {
+// tree reads a block that says where other blocks of a file are. It belongs to one file and has one place in it: a block
+// that comes up twice would have the walk go round and round.
+func (fs *FS) tree(n *Inode, at uint64) ([]byte, error) {
 	if at >= fs.Blocks {
-		return unsupported("inode %d points past the end of the disk", n.Number)
+		return nil, unsupported("inode %d points past the end of the disk", n.Number)
 	}
-	give(span{at, 1, logical, KindTree, n, false})
-	b, err := fs.block(at)
+	if fs.trees[at] {
+		return nil, unsupported("inode %d has a block that was another's already", n.Number)
+	}
+	if fs.trees == nil {
+		fs.trees = map[uint64]bool{}
+	}
+	fs.trees[at] = true
+	return fs.block(at)
+}
+
+func (fs *FS) pointers(n *Inode, at uint64, depth int, logical uint64, kind Kind, give func(span)) error {
+	b, err := fs.tree(n, at)
 	if err != nil {
 		return err
 	}
+	give(span{at, 1, logical, KindTree, n, false})
 	covers := uint64(1)
 	for range depth - 1 {
 		covers *= fs.BlockSize / 4
@@ -225,6 +241,9 @@ func (fs *FS) pointers(n *Inode, at uint64, depth int, logical uint64, kind Kind
 			continue
 		}
 		if depth == 1 {
+			if x >= fs.Blocks {
+				return unsupported("inode %d points past the end of the disk", n.Number)
+			}
 			give(span{x, 1, logical + i, kind, n, false})
 		} else if err := fs.pointers(n, x, depth-1, logical+i*covers, kind, give); err != nil {
 			return err
@@ -253,14 +272,11 @@ func (fs *FS) extentTree(n *Inode, b []byte, kind Kind, give func(span), level i
 			continue
 		}
 		leaf := uint64(le.Uint32(e[4:])) | uint64(le.Uint16(e[8:]))<<32
-		if leaf >= fs.Blocks {
-			return unsupported("inode %d points past the end of the disk", n.Number)
-		}
-		give(span{leaf, 1, uint64(le.Uint32(e)), KindTree, n, false})
-		next, err := fs.block(leaf)
+		next, err := fs.tree(n, leaf)
 		if err != nil {
 			return err
 		}
+		give(span{leaf, 1, uint64(le.Uint32(e)), KindTree, n, false})
 		if err := fs.extentTree(n, next, kind, give, level+1); err != nil {
 			return err
 		}
@@ -276,8 +292,7 @@ func (fs *FS) bookkeeping() {
 	if fs.first > 0 {
 		give(0, fs.first, KindReserved)
 	}
-	perBlock := fs.BlockSize / fs.descSize
-	table := (fs.inodesPerGroup*fs.inodeSize + fs.BlockSize - 1) / fs.BlockSize
+	perBlock, table := fs.BlockSize/fs.descSize, fs.inodeTableBlocks()
 	descriptors := (uint64(len(fs.groups)) + perBlock - 1) / perBlock
 	for g, x := range fs.groups {
 		at := fs.first + uint64(g)*fs.perGroup

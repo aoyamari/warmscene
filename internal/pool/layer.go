@@ -26,11 +26,18 @@ type extents []extent
 
 func (e extents) index() []extent { return e }
 
+// check refuses runs that overlap or are out of order, and runs whose end is past the largest number there is: what
+// reads them adds the two without a second look.
 func (e extents) check() error {
-	for i := 1; i < len(e); i++ {
-		if e[i-1].at+e[i-1].size > e[i].at {
+	var end uint64
+	for _, x := range e {
+		if x.at < end {
 			return corrupt("a layer's index is out of order")
 		}
+		if x.size > noPlace-x.at || (x.place != noPlace && x.size > noPlace-x.place) {
+			return corrupt("a layer's index has a run without an end")
+		}
+		end = x.at + x.size
 	}
 	return nil
 }
@@ -91,6 +98,9 @@ func (p *Pool) memoryLayer(name string) (*memoryLayer, error) {
 		at, n := le.Uint64(body[i*16:]), le.Uint64(body[i*16+8:])
 		if at%PageSize != 0 || n%PageSize != 0 {
 			return nil, corrupt("memory layer %s holds part of a page", name)
+		}
+		if n > size-place {
+			return nil, corrupt("memory layer %s holds more or less than its index says", name)
 		}
 		l.extents[i] = extent{at, n, place}
 		place += n
@@ -153,21 +163,25 @@ func (p *Pool) diskLayer(name string) (*diskLayer, error) {
 	if err != nil {
 		return nil, err
 	}
+	const entry, sector = 24, 512
 	count := le.Uint64(header[32:])
-	if !sealed(header, "VXMP") || count*24 > uint64(len(places))*room {
+	if !sealed(header, "VXMP") || count > uint64(len(places))*room/entry {
 		return nil, corrupt("disk layer %s has a map of another kind", name)
 	}
-	body, err := p.stream(places, PageSize, int(count*24))
+	body, err := p.stream(places, PageSize, int(count*entry))
 	if err != nil {
 		return nil, err
 	}
 	if crc32.Checksum(body, castagnoli) != le.Uint32(header[40:]) {
 		return nil, corrupt("disk layer %s fails its map checksum", name)
 	}
-	const sector = 512
 	for i := uint64(0); i < count; i++ {
-		e := body[i*24:]
-		l.extents = append(l.extents, extent{le.Uint64(e) * sector, le.Uint64(e[8:]) * sector, le.Uint64(e[16:])})
+		e := body[i*entry:]
+		first, sectors := le.Uint64(e), le.Uint64(e[8:])
+		if first > noPlace/sector || sectors > noPlace/sector {
+			return nil, corrupt("disk layer %s has a run past the end of any disk", name)
+		}
+		l.extents = append(l.extents, extent{first * sector, sectors * sector, le.Uint64(e[16:])})
 	}
 	return l, l.check()
 }

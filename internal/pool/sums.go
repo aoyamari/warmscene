@@ -3,6 +3,7 @@ package pool
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"slices"
 )
 
@@ -20,7 +21,10 @@ func (s *Space) Sums(older *Sums) (*Sums, error) {
 	if older != nil && len(older.layers) <= len(s.Layers) && slices.Equal(older.layers, s.Layers[:len(older.layers)]) {
 		out.pages, from = older.pages, len(older.layers)
 	}
-	numbers := s.wrote(from)
+	numbers, err := s.wrote(from)
+	if err != nil {
+		return nil, err
+	}
 	const batch = 64 << 10 // 256 MiB
 	for start := 0; start < len(numbers); start += batch {
 		part := numbers[start:min(start+batch, len(numbers))]
@@ -63,16 +67,29 @@ func (s *Sums) Content() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// mostPages is how many pages are looked at in one go: 512 GiB of them. A run of zeros can be of any length and needs no
+// bytes in the pool, so a damaged one could ask for more numbers than there is memory.
+const mostPages = 1 << 27
+
 // wrote gives the numbers of the pages that the layers from one on wrote, in order.
-func (s *Space) wrote(from int) []uint64 {
+func (s *Space) wrote(from int) ([]uint64, error) {
 	var numbers []uint64
+	left := uint64(mostPages)
 	for _, l := range s.layers[from:] {
 		for _, e := range l.index() {
-			for n := e.at / PageSize; n*PageSize < e.at+e.size; n++ {
+			if e.size == 0 {
+				continue
+			}
+			first, last := e.at/PageSize, (e.at+e.size-1)/PageSize
+			if last-first >= left {
+				return nil, fmt.Errorf("the layers wrote more than %d GiB, which is more than this program looks at", mostPages*PageSize>>30)
+			}
+			left -= last - first + 1
+			for n := first; n <= last; n++ {
 				numbers = append(numbers, n)
 			}
 		}
 	}
 	slices.Sort(numbers)
-	return slices.Compact(numbers)
+	return slices.Compact(numbers), nil
 }

@@ -167,7 +167,15 @@ func Diff(a, b *Space) ([]Change, Compared, error) {
 		shared++
 	}
 	how.SharedLayers = shared
-	numbers := slices.Concat(a.wrote(shared), b.wrote(shared))
+	numbers, err := a.wrote(shared)
+	if err != nil {
+		return nil, how, err
+	}
+	more, err := b.wrote(shared)
+	if err != nil {
+		return nil, how, err
+	}
+	numbers = append(numbers, more...)
 	slices.Sort(numbers)
 	numbers = slices.Compact(numbers)
 	how.Candidates = len(numbers)

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 var le = binary.LittleEndian
@@ -76,6 +77,7 @@ type FS struct {
 
 	inodes map[uint32]*Inode
 	owned  []span
+	trees  map[uint64]bool     // blocks that say where a file's other blocks are, and were read
 	shared map[uint64][]*Inode // blocks of extended attributes, which files can share
 }
 
@@ -119,11 +121,15 @@ func (fs *FS) super(size uint64) error {
 	if le.Uint16(sb[0x38:]) != 0xEF53 {
 		return unsupported("no ext4 superblock")
 	}
-	if shift := le.Uint32(sb[0x18:]); shift > 2 {
+	shift := le.Uint32(sb[0x18:])
+	if shift > 2 {
 		return unsupported("blocks larger than 4 KiB")
-	} else {
-		fs.BlockSize = 1024 << shift
 	}
+	blockSize := uint64(1024) << shift
+	if fs.BlockSize != 0 && fs.BlockSize != blockSize {
+		return unsupported("a journal of a filesystem with other blocks")
+	}
+	fs.BlockSize = blockSize
 	fs.compat, fs.incompat, fs.ro = le.Uint32(sb[0x5C:]), le.Uint32(sb[0x60:]), le.Uint32(sb[0x64:])
 	if odd := fs.incompat &^ knownIncompat; odd != 0 {
 		return unsupported("feature bits %#x", odd)
@@ -146,14 +152,19 @@ func (fs *FS) super(size uint64) error {
 		fs.descSize = uint64(le.Uint16(sb[0xFE:]))
 	}
 	fs.LastMounted = text(sb[0x88 : 0x88+64])
-	if fs.perGroup == 0 || fs.inodesPerGroup == 0 || fs.inodeSize < 128 || fs.inodeSize > fs.BlockSize || fs.descSize < 32 ||
-		fs.Blocks*fs.BlockSize > size || fs.Blocks <= fs.first {
+	// The kernel mounts nothing else either. Everything below relies on it: that inodes and descriptors fill a block
+	// without a rest, that one block has a bit for each block and each inode of a group, and that no sum of these
+	// numbers is too large.
+	if !fits(fs.inodeSize, 128, fs.BlockSize) || !fits(fs.descSize, 32, 1024) || fs.Blocks > size/fs.BlockSize || fs.Blocks <= fs.first ||
+		fs.perGroup == 0 || fs.perGroup > fs.BlockSize*8 || fs.inodesPerGroup < fs.BlockSize/fs.inodeSize || fs.inodesPerGroup > fs.BlockSize*8 {
 		return unsupported("a superblock that does not fit the disk")
 	}
-
 	count := (fs.Blocks - fs.first + fs.perGroup - 1) / fs.perGroup
-	fs.groups = make([]group, count)
-	perBlock := fs.BlockSize / fs.descSize
+	if count > math.MaxUint32/fs.inodesPerGroup {
+		return unsupported("more inodes than there are numbers for")
+	}
+	fs.groups = nil // it grows with what is read, and not with what the superblock says
+	perBlock, table := fs.BlockSize/fs.descSize, fs.inodeTableBlocks()
 	for g := uint64(0); g < count; g += perBlock {
 		b, err := fs.block(fs.descriptorBlock(g / perBlock))
 		if err != nil {
@@ -168,10 +179,20 @@ func (fs *FS) super(size uint64) error {
 				x.inodeTable |= uint64(le.Uint32(d[0x28:])) << 32
 				x.itableUnused |= uint32(le.Uint16(d[0x32:])) << 16
 			}
-			fs.groups[g+i] = x
+			if x.blockBitmap >= fs.Blocks || x.inodeBitmap >= fs.Blocks || x.inodeTable <= fs.first || x.inodeTable > fs.Blocks || table > fs.Blocks-x.inodeTable {
+				return unsupported("group %d has its inodes outside the disk", g+i)
+			}
+			fs.groups = append(fs.groups, x)
 		}
 	}
 	return nil
+}
+
+// fits reports whether a size is a power of two between two others.
+func fits(n, least, most uint64) bool { return n >= least && n <= most && n&(n-1) == 0 }
+
+func (fs *FS) inodeTableBlocks() uint64 {
+	return (fs.inodesPerGroup*fs.inodeSize + fs.BlockSize - 1) / fs.BlockSize
 }
 
 // descriptorBlock gives where the nth block of group descriptors is.
@@ -216,6 +237,9 @@ func (fs *FS) block(n uint64) ([]byte, error) {
 }
 
 func (fs *FS) raw(n uint64) ([]byte, error) {
+	if n >= fs.Blocks {
+		return nil, unsupported("block %d is past the end of the disk", n)
+	}
 	b := make([]byte, fs.BlockSize)
 	if _, err := fs.dev.ReadAt(b, int64(n*fs.BlockSize)); err != nil {
 		return nil, fmt.Errorf("block %d: %w", n, err)

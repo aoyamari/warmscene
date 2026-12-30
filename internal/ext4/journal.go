@@ -89,6 +89,9 @@ func (fs *FS) replay() error {
 	if next == 0 {
 		return nil // emptied
 	}
+	if length > fs.Blocks {
+		return unsupported("a journal longer than the disk")
+	}
 	seed := chksum(^uint32(0), sb[0x30:0x40])
 	checked := features&(jbdCsum2|jbdCsum3) != 0
 	step := func() {
