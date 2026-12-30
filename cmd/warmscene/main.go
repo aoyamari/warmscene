@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/aoyamari/warmscene/internal/chain"
 	"github.com/aoyamari/warmscene/internal/evidence"
@@ -110,6 +112,17 @@ func parse(set *flag.FlagSet, args []string, n int) {
 	}
 }
 
+// plain gives a name that came out of a machine in a form that is safe to print. A program can call itself anything, also
+// the codes that make a terminal erase the line above, so a name that has more than printable characters is quoted.
+func plain(name string) string {
+	for _, c := range name {
+		if c == utf8.RuneError || !strconv.IsPrint(c) {
+			return strconv.Quote(name)
+		}
+	}
+	return name
+}
+
 // from gives the source of points: the worker, or sealed evidence if a folder was named. Points of evidence go by
 // their labels too.
 func from(folder string, points ...*string) (scene.Source, error) {
@@ -140,7 +153,7 @@ the layers give the content each point had, and comparing the points gives the s
 	if !r.Accepted() {
 		fmt.Println("REJECTED")
 		for _, p := range r.Problems {
-			fmt.Println(" ", p)
+			fmt.Println(" ", plain(p))
 		}
 		return errRejected
 	}
@@ -170,7 +183,7 @@ of its address space, and the page of physical memory, in hexadecimal.`)
 	k.EachMapping(func(p *guest.Process, address, page uint64) {
 		fmt.Fprintf(w, "%d %x %x", p.PID, address/4096, page)
 		if *names {
-			fmt.Fprintf(w, " %s", p.Name)
+			fmt.Fprintf(w, " %s", plain(p.Name))
 		}
 		fmt.Fprintln(w)
 	})

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -86,31 +87,40 @@ func print(d *scene.Diff, s *scene.Summary) {
 			background = true
 			fmt.Println("-- background --")
 		}
-		name := r.Name
-		if r.Kind == "process" {
-			name = fmt.Sprintf("%s/%d  %s", r.Name, r.PID, strings.Join(r.Command, " "))
-		}
-		fmt.Printf("%-8s %-8s %6d pages %6d blocks  %s", r.Kind, r.Status, r.Pages, r.Blocks, name)
-		if r.OnlyMemory {
-			fmt.Print("  [only in memory]")
-		}
-		if len(r.Holders) > 0 {
-			fmt.Printf("  open in %s", strings.Join(r.Holders, ", "))
-		}
-		for _, who := range slices.Sorted(maps.Keys(r.Before)) {
-			fmt.Printf("\n%43s %d pages were %s before", "", r.Before[who], who)
-		}
-		if l := r.Left; l != nil && l.Had > 0 {
-			fmt.Printf("\n%43s had %d pages of its own, %.1f MiB", "", l.Had, float64(l.Had)/256)
-			fmt.Printf("\n%43s %6d are in no use and still hold its bytes", "", len(l.Whole))
-			fmt.Printf("\n%43s %6d are in no use and were overwritten", "", len(l.Overwritten))
-			for _, who := range slices.Sorted(maps.Keys(l.Taken)) {
-				fmt.Printf("\n%43s %6d belong to %s now", "", l.Taken[who], who)
-			}
-		}
-		for _, x := range r.Sockets {
-			fmt.Printf("\n%43s socket %s", "", x)
-		}
-		fmt.Println()
+		printRow(os.Stdout, r)
 	}
+}
+
+// printRow prints one row, and what else is known about it on lines of its own below.
+func printRow(w io.Writer, r *scene.Row) {
+	name := plain(r.Name)
+	if r.Kind == "process" {
+		name = fmt.Sprintf("%s/%d  %s", name, r.PID, plain(strings.Join(r.Command, " ")))
+	}
+	fmt.Fprintf(w, "%-8s %-8s %6d pages %6d blocks  %s", r.Kind, r.Status, r.Pages, r.Blocks, name)
+	if r.OnlyMemory {
+		fmt.Fprint(w, "  [only in memory]")
+	}
+	if len(r.Holders) > 0 {
+		fmt.Fprintf(w, "  open in %s", plain(strings.Join(r.Holders, ", ")))
+	}
+	below := func(format string, a ...any) { fmt.Fprintf(w, "\n%43s "+format, append([]any{""}, a...)...) }
+	if r.Status == "new" && r.Program != "" {
+		below("runs %s", plain(r.Program))
+	}
+	for _, who := range slices.Sorted(maps.Keys(r.Before)) {
+		below("%d pages were %s before", r.Before[who], plain(who))
+	}
+	if l := r.Left; l != nil && l.Had > 0 {
+		below("had %d pages of its own, %.1f MiB", l.Had, float64(l.Had)/256)
+		below("%6d are in no use and still hold its bytes", len(l.Whole))
+		below("%6d are in no use and were overwritten", len(l.Overwritten))
+		for _, who := range slices.Sorted(maps.Keys(l.Taken)) {
+			below("%6d belong to %s now", l.Taken[who], plain(who))
+		}
+	}
+	for _, x := range r.Sockets {
+		below("socket %s", plain(x))
+	}
+	fmt.Fprintln(w)
 }
