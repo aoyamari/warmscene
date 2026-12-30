@@ -54,7 +54,7 @@ func main() {
 	switch {
 	case err != nil && ctx.Err() != nil: // stopped by a signal
 		if !errors.Is(err, context.Canceled) && !errors.As(err, &ended) {
-			fmt.Fprintln(os.Stderr, "warmscene:", err)
+			fmt.Fprintln(stderr, "warmscene:", err)
 		}
 		os.Exit(130)
 	case errors.As(err, &ended): // the command in an opened machine ended with a code of its own
@@ -62,7 +62,7 @@ func main() {
 	case errors.Is(err, errRejected):
 		os.Exit(1)
 	case err != nil:
-		fmt.Fprintln(os.Stderr, "warmscene:", err)
+		fmt.Fprintln(stderr, "warmscene:", err)
 		os.Exit(1)
 	}
 }
@@ -92,18 +92,15 @@ func run(ctx context.Context, args []string) error {
 	return fmt.Errorf("there is no command %q: warmscene help lists them", args[0])
 }
 
-// flags makes the flags of one command. It takes n arguments, or any number if n is negative.
+// flags makes the flags of one command, with the one that all of them have.
 func flags(name, line, more string) *flag.FlagSet {
 	set := flag.NewFlagSet(name, flag.ExitOnError)
 	set.Usage = func() {
 		fmt.Fprintf(set.Output(), "usage: warmscene %s %s\n\n%s\n", name, line, strings.TrimSpace(more))
-		some := false
-		set.VisitAll(func(*flag.Flag) { some = true })
-		if some {
-			fmt.Fprintln(set.Output())
-			set.PrintDefaults()
-		}
+		fmt.Fprintln(set.Output())
+		set.PrintDefaults()
 	}
+	set.BoolFunc("hide-ids", "shorten the cluster's IDs in what is printed or drawn, to show it to others", hideIDs)
 	return set
 }
 
@@ -154,14 +151,14 @@ the layers give the content each point had, and comparing the points gives the s
 	parse(set, args, 2)
 	r := verify.Folder(set.Arg(0), set.Arg(1))
 	if !r.Accepted() {
-		fmt.Println("REJECTED")
+		fmt.Fprintln(stdout, "REJECTED")
 		for _, p := range r.Problems {
-			fmt.Println(" ", plain(p))
+			fmt.Fprintln(stdout, " ", plain(p))
 		}
 		return errRejected
 	}
-	fmt.Printf("ACCEPTED: %d points in %d files, %.0f MiB\n", r.Points, r.Files, float64(r.Bytes)/(1<<20))
-	fmt.Printf("  found again: %d changed pages of memory and %d changed blocks of disk\n", r.Pages, r.Blocks)
+	fmt.Fprintf(stdout, "ACCEPTED: %d points in %d files, %.0f MiB\n", r.Points, r.Files, float64(r.Bytes)/(1<<20))
+	fmt.Fprintf(stdout, "  found again: %d changed pages of memory and %d changed blocks of disk\n", r.Pages, r.Blocks)
 	return nil
 }
 
@@ -182,7 +179,7 @@ of its address space, and the page of physical memory, in hexadecimal.`)
 		return err
 	}
 	defer store.Close()
-	w := bufio.NewWriter(os.Stdout)
+	w := bufio.NewWriter(stdout)
 	k.EachMapping(func(p *guest.Process, address, page uint64) {
 		fmt.Fprintf(w, "%d %x %x", p.PID, address/4096, page)
 		if *names {

@@ -57,7 +57,7 @@ The page has the names of programs and files in it, and none of what was in the 
 	if err != nil {
 		return err
 	}
-	if err := report.Write(f, d.Manifest, d.Seal, pair, steps); err != nil {
+	if err := report.Write(shown(f), d.Manifest, d.Seal, pair, steps); err != nil {
 		f.Close()
 		os.Remove(set.Arg(1))
 		return err

@@ -62,7 +62,7 @@ func write(path string, c *scene.Changes) error {
 	if err != nil {
 		return err
 	}
-	if err := json.NewEncoder(f).Encode(c); err != nil {
+	if err := json.NewEncoder(shown(f)).Encode(c); err != nil {
 		f.Close()
 		return err
 	}
@@ -70,14 +70,14 @@ func write(path string, c *scene.Changes) error {
 }
 
 func print(d *scene.Diff, s *scene.Summary) {
-	fmt.Printf("%d pages of memory and %d blocks of disk changed\n", s.Pages, s.Blocks)
+	fmt.Fprintf(stdout, "%d pages of memory and %d blocks of disk changed\n", s.Pages, s.Blocks)
 	for _, m := range []*scene.Moment{d.A, d.B} {
 		if m.Kernel == nil {
-			fmt.Printf("No page of memory has a name in point %s: %s\n", m.ID, m.KernelReason)
+			fmt.Fprintf(stdout, "No page of memory has a name in point %s: %s\n", m.ID, m.KernelReason)
 		}
 		for _, x := range m.Disks {
 			if x.FS == nil {
-				fmt.Printf("No block of disk %s has a name in point %s: %s\n", x.Name, m.ID, x.Reason)
+				fmt.Fprintf(stdout, "No block of disk %s has a name in point %s: %s\n", x.Name, m.ID, x.Reason)
 			}
 		}
 	}
@@ -85,9 +85,9 @@ func print(d *scene.Diff, s *scene.Summary) {
 	for _, r := range s.Rows {
 		if r.Background && !background {
 			background = true
-			fmt.Println("-- background --")
+			fmt.Fprintln(stdout, "-- background --")
 		}
-		printRow(os.Stdout, r)
+		printRow(stdout, r)
 	}
 }
 

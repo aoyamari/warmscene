@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Rehearses an incident on a virtax worker, and has Warmscene look into it. It takes about four minutes.
 
-    sudo -E python3 demo/rehearse.py FOLDER     runs it all, and leaves the evidence and a drawing of it in FOLDER
-    sudo -E python3 demo/rehearse.py --remove   removes the machine, its points, its disks and its network
+    asroot python3 demo/rehearse.py FOLDER     runs it all, and leaves the evidence and a drawing of it in FOLDER
+    asroot python3 demo/rehearse.py --remove   removes the machine, its points, its disks and its network
+
+where asroot is this, because sudo alone keeps neither the cluster's address and key nor the place vx is in:
+
+    asroot() { sudo --preserve-env=VIRTAX_API,VIRTAX_API_KEY env "PATH=$PATH" "$@"; }
 
 It needs vx, a cluster to talk to, and ./warmscene. The shop has a hole in it and no public port: keep it that way.
 """
-import base64, http.client, json, os, subprocess, sys, threading, time, urllib.parse
+import base64, http.client, json, os, re, shlex, shutil, subprocess, sys, threading, time, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WARMSCENE = os.path.join(os.path.dirname(HERE), "warmscene")
@@ -31,8 +35,10 @@ def say(text):
     print(f"\n\033[1m{text}\033[0m", flush=True)
 
 
-def warmscene(*args):
-    print("$ warmscene", *args, flush=True)
+def warmscene(command, *args):
+    """Runs warmscene, and shows the command. The cluster's IDs are cut short in both, so that anyone may see them."""
+    args = [command, "--hide-ids", *args]
+    print("$ warmscene", re.sub(r"([a-z]{3})_[0-9a-f]{16,}", r"\1_…", shlex.join(args)), flush=True)
     subprocess.run([WARMSCENE, *args], check=True)
 
 
@@ -137,9 +143,15 @@ def main(folder):
     warmscene("open", "--in", evidence, "P2", "--", "sh", "-c", f'ps axo pid,ppid,args; ss -lntp; python3 -c "{who}"')
     warmscene("report", "--quiet", "P0,P1", evidence, folder + "/report.html")
     say(f"Now open {folder}/report.html in a browser")
+    print(f"Only root can read it here. To take a copy: sudo cat {shlex.quote(folder)}/report.html > report.html")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit(__doc__)
+    if os.geteuid() or not shutil.which("vx"):
+        sys.exit("This has to run as root, with vx on the PATH and the cluster's address and key in the environment:\n\n"
+                 "    sudo --preserve-env=VIRTAX_API,VIRTAX_API_KEY env \"PATH=$PATH\" python3 demo/rehearse.py " + shlex.quote(sys.argv[1]))
+    if not os.path.exists(WARMSCENE):
+        sys.exit("There is no ./warmscene yet: CGO_ENABLED=0 go build -trimpath -o warmscene ./cmd/warmscene")
     remove() if sys.argv[1] == "--remove" else main(sys.argv[1])

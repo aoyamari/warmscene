@@ -31,28 +31,36 @@ disk. That is what virtax gives any image you run. [Limits](#limits) says why it
 ```sh
 CGO_ENABLED=0 go build -trimpath -o warmscene ./cmd/warmscene     # Go 1.27, no other dependency
 
-sudo -E ./warmscene seal --points 3 --every 30s web evidence      # capture three moments, keep the evidence
-sudo ./warmscene diff --in evidence P0 P1                         # what changed from the first to the second
-sudo -E ./warmscene open --in evidence P1                         # a shell in the machine as it was then
-sudo ./warmscene report evidence report.html                      # a map of it all, for any browser, offline
-./warmscene verify evidence SEAL                                  # on any computer; SEAL is what seal printed
+# root, but with your vx and your cluster: sudo alone keeps neither
+asroot() { sudo --preserve-env=VIRTAX_API,VIRTAX_API_KEY env "PATH=$PATH" "$@"; }
+
+asroot ./warmscene seal --points 3 --every 30s web evidence       # capture three moments, keep the evidence
+asroot ./warmscene diff --in evidence P0 P1                       # what changed from the first to the second
+asroot ./warmscene open --in evidence P1                          # a shell in the machine as it was then
+asroot ./warmscene report evidence report.html                    # a map of it all, for any browser, offline
+asroot ./warmscene verify evidence SEAL                           # on any computer; SEAL is what seal printed
 ```
 
-`seal` and `open` talk to the cluster through `vx`. Points you already have work too: `warmscene diff POINT POINT`.
+`seal` and `open` talk to the cluster through `vx`, which reads the cluster's address from `VIRTAX_API` and a key from
+`VIRTAX_API_KEY`. Points you already have work too: `warmscene diff POINT POINT`. The evidence and the drawing belong to
+root. To look at the drawing on another computer, take a copy: `sudo cat report.html > copy.html`.
 
 With `--quiet A,B`, two points between which nothing special happened, `diff` moves what always changes in this machine
 below a line marked *background*. It never leaves anything out: every page and block that changed is counted in exactly
 one row. `report` takes `--quiet` too.
 
+With `--hide-ids`, any command shortens the cluster's IDs in what it prints or draws (`mch_…`), so that it can be shown
+to others. The evidence keeps them.
+
 ## An incident, from start to end
 
-This one is staged, and you can stage it yourself: `sudo -E python3 demo/rehearse.py FOLDER` takes about four minutes,
-and `--remove` cleans up. A small shop takes orders in a machine of 512 MiB. Two points of it were captured as a matter
-of routine. Then someone comes in through a hole in the shop, and payouts go to another account. The shop's owner runs
-one command, and between the two moments it captures, the intruder cleans up and leaves:
+This one is staged, and you can stage it yourself: `asroot python3 demo/rehearse.py FOLDER` takes about four minutes,
+and the same with `--remove` for the folder cleans up. A small shop takes orders in a machine of 512 MiB. Two points of
+it were captured as a matter of routine. Then someone comes in through a hole in the shop, and payouts go to another
+account. The shop's owner runs one command, and between the two moments it captures, the intruder cleans up and leaves:
 
 ```sh
-sudo -E ./warmscene seal --with ROUTINE1,ROUTINE2 --points 2 --why "Customers see a strange payout account" shop evidence
+asroot ./warmscene seal --with ROUTINE1,ROUTINE2 --points 2 --why "Customers see a strange payout account" shop evidence
 ```
 
 **Whoever logs in now finds nothing.** No process, no port, no file, no line in the log, and the right account.
@@ -185,7 +193,7 @@ machine of 512 MiB. The others are of one full run on machines of 512 MiB to 4 G
 For the 4,632 pages left out of the fifth row there was nothing to check against: the guest's answer changed between the
 two times it was asked, or its kernel does not say what such a page is for, as with free pages a processor keeps for
 itself. In one of the seven runs that was more than a tenth of one program's pages, so by the rule set before, that run
-did not pass.
+**failed**.
 
 ## Limits
 

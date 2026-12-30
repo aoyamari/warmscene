@@ -49,12 +49,12 @@ removed.`)
 	made := &made{}
 	m, err := made.copy(ctx, &p)
 	if err == nil && *keep {
-		fmt.Printf("%s\n", m.ID)
-		fmt.Fprintf(os.Stderr, "Running again after %.1fs, alone and with no way out. To look inside: vx machine exec %s -- sh\nTo remove it:\n%s", time.Since(begin).Seconds(), m.ID, made.how())
+		fmt.Fprintf(stdout, "%s\n", m.ID)
+		fmt.Fprintf(stderr, "Running again after %.1fs, alone and with no way out. To look inside: vx machine exec %s -- sh\nTo remove it:\n%s", time.Since(begin).Seconds(), m.ID, made.how())
 		return nil
 	}
 	if err == nil {
-		fmt.Fprintf(os.Stderr, "Running again after %.1fs as machine %s, alone and with no way out.\n", time.Since(begin).Seconds(), m.ID)
+		fmt.Fprintf(stderr, "Running again after %.1fs as machine %s, alone and with no way out.\n", time.Since(begin).Seconds(), m.ID)
 		err = inside(ctx, m.ID, command)
 	}
 	// Removed even if the wait was cut short, so with a context of its own.
@@ -62,7 +62,7 @@ removed.`)
 	defer stop()
 	left := made.remove(after)
 	if left != nil {
-		fmt.Fprintln(os.Stderr, "warmscene:", left) // said here, because the command may end with a code of its own
+		fmt.Fprintln(stderr, "warmscene:", left) // said here, because the command may end with a code of its own
 	}
 	return errors.Join(err, left)
 }

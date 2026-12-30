@@ -28,7 +28,7 @@ The folder holds all of the machine's memory, and with it every secret that was 
 	folder := set.Arg(1)
 	begin := time.Now()
 	say := func(format string, a ...any) {
-		fmt.Fprintf(os.Stderr, "%6.1fs  %s\n", time.Since(begin).Seconds(), fmt.Sprintf(format, a...))
+		fmt.Fprintf(stderr, "%6.1fs  %s\n", time.Since(begin).Seconds(), fmt.Sprintf(format, a...))
 	}
 
 	// What would stop the sealing is better known before the machine is touched.
@@ -109,8 +109,8 @@ The folder holds all of the machine's memory, and with it every secret that was 
 	}
 	say("sealed %d points in %s", len(d.Manifest.Points), folder)
 	for _, p := range d.Manifest.Points {
-		fmt.Printf("%s  %s  %s\n", p.Label, p.ID, p.Captured)
+		fmt.Fprintf(stdout, "%s  %s  %s\n", p.Label, p.ID, p.Captured)
 	}
-	fmt.Printf("seal %s\n", d.Seal)
+	fmt.Fprintf(stdout, "seal %s\n", d.Seal)
 	return nil
 }
