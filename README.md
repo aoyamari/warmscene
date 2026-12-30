@@ -68,8 +68,8 @@ On 29 and 30 December 2026, on one worker with virtax 0.1.24: a cloud server who
 counts as a pass was written down before each test. The workloads were our own, and small: a handful of processes.
 
 **Time to compare two points** of a machine with 512 MiB of memory and 8,000 to 10,000 changed pages, with nothing of
-the pool or the record cached in memory. The disk decides, so here are both. Each cell is six measurements in two runs,
-and the speed of the disk was checked before each one:
+the pool or the record cached in memory. The disk decides, so here are both. Each cell is six measurements in two runs
+of commit `932b9b6`, and the speed of the disk was checked before each one:
 
 | | Rested disk (84 to 165 MiB/s) | Burst allowance used up (12 MiB/s) |
 |---|---|---|
@@ -79,8 +79,8 @@ and the speed of the disk was checked before each one:
 
 All of them gave the same pages with the same hashes.
 
-**Time to seal** three points, captured 30 seconds apart, in three runs, two of them with an earlier build. The disk was
-not checked before these. The copy ran at 61 to 84 MiB/s, and takes longer on a slower disk.
+**Time to seal** three points, captured 30 seconds apart, in four runs, three of them with an earlier build. The disk
+was not checked before these. The copy ran at 61 to 84 MiB/s, and takes longer on a slower disk.
 
 | | 512 MiB | 2 GiB |
 |---|---|---|
@@ -89,20 +89,22 @@ not checked before these. The copy ran at 61 to 84 MiB/s, and takes longer on a 
 | and at each later one | 59 to 93 ms | 68 to 95 ms |
 | Size of the evidence | 0.6 GiB | 1.4 GiB |
 
-**Whether the names are right**, against sources that share no code with Warmscene. The fifth row is of two runs on a
+**Whether the names are right**, against sources that share no code with Warmscene. The fifth row is of seven runs on a
 machine of 512 MiB. The others are of one full run on machines of 512 MiB to 4 GiB, one of them grown while it ran:
 
 | What was checked | Against | Checked | Wrong |
 |---|---|---|---|
 | The process and the address of a page | marks the test wrote | 1,632 pages | 0 |
 | The file and the block of a page | marks the test wrote | 12,888 pages | 0 |
-| The use of every changed block of disk | `debugfs` | 13,198 blocks | 0 |
-| Every page of four processes on each machine | the guest's `/proc/PID/pagemap` | 657,955 pages | 0 |
-| What became of the memory of programs that ended | the guest's `/proc/kpageflags` | 54,404 of 55,997 pages | 0 |
+| The use of every changed block of disk | `debugfs` | 13,201 blocks | 0 |
+| Every page of four processes on each machine | the guest's `/proc/PID/pagemap` | 658,014 pages | 0 |
+| What became of the memory of programs that ended | the guest's `/proc/kpageflags` | 191,356 of 195,988 pages | 0 |
 | A sealed folder with one byte changed | must be refused | 70 folders | 0 |
 
-For the 1,593 pages left out of the fifth row there was nothing to check against: the guest's answer changed between the
-two times it was asked, or its kernel does not say what such a page is for.
+For the 4,632 pages left out of the fifth row there was nothing to check against: the guest's answer changed between the
+two times it was asked, or its kernel does not say what such a page is for, as with free pages a processor keeps for
+itself. In one of the seven runs that was more than a tenth of one program's pages, so by the rule set before, that run
+did not pass.
 
 ## Limits
 
