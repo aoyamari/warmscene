@@ -33,6 +33,7 @@ func Run(ctx context.Context, out any, args ...string) error {
 		var failure struct {
 			Failure any    `json:"failure"`
 			Message string `json:"message"`
+			Reason  string `json:"reason"`
 		}
 		for _, b := range [][]byte{said.Bytes(), failed.Bytes()} {
 			if json.Unmarshal(b, &failure) == nil && failure.Failure != nil {
@@ -48,7 +49,7 @@ func Run(ctx context.Context, out any, args ...string) error {
 			continue
 		}
 		if failure.Failure != nil || err != nil {
-			why := failure.Message
+			why := failure.Message + failure.Reason // a version of vx has the one or the other
 			if why == "" {
 				why = strings.TrimSpace(failed.String() + " " + said.String())
 			}

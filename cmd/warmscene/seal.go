@@ -17,7 +17,7 @@ func seal(ctx context.Context, args []string) error {
 	set := flags("seal", "[--points N] [--every TIME] [--with POINT,...] [--why TEXT] MACHINE FOLDER", `
 Captures points of a running machine one after the other, copies all they are made of into a new folder, notes what
 changed from each to the next, and prints the seal: one hash that covers it all. The machine keeps running. The points
-stay in the cluster, so that "warmscene open" can run them.
+stay in the cluster, so that "warmscene open" can run them. MACHINE is an ID, as "vx machine list" shows it.
 
 The folder holds all of the machine's memory, and with it every secret that was in there.`)
 	count := set.Int("points", 2, "how many points to capture")

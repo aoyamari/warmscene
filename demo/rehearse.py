@@ -27,7 +27,7 @@ def vx(*args):
             break
         time.sleep(0.1)
     if "failure" in answer or r.returncode:
-        sys.exit(f"vx {' '.join(args[:2])}: {r.stderr or r.stdout}")
+        sys.exit(f"vx {' '.join(args[:2])}: {answer.get('reason') or r.stderr or r.stdout}")
     return answer
 
 

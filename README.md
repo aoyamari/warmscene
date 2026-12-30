@@ -34,7 +34,8 @@ CGO_ENABLED=0 go build -trimpath -o warmscene ./cmd/warmscene     # Go 1.27, no 
 # root, but with your vx and your cluster: sudo alone keeps neither
 asroot() { sudo --preserve-env=VIRTAX_API,VIRTAX_API_KEY env "PATH=$PATH" "$@"; }
 
-asroot ./warmscene seal --points 3 --every 30s web evidence       # capture three moments, keep the evidence
+vx machine list                                                   # MACHINE below is an ID from here: mch_…
+asroot ./warmscene seal --points 3 --every 30s MACHINE evidence   # capture three moments, keep the evidence
 asroot ./warmscene diff --in evidence P0 P1                       # what changed from the first to the second
 asroot ./warmscene open --in evidence P1                          # a shell in the machine as it was then
 asroot ./warmscene report evidence report.html                    # a map of it all, for any browser, offline
@@ -42,8 +43,8 @@ asroot ./warmscene verify evidence SEAL                           # on any compu
 ```
 
 `seal` and `open` talk to the cluster through `vx`, which reads the cluster's address from `VIRTAX_API` and a key from
-`VIRTAX_API_KEY`. Points you already have work too: `warmscene diff POINT POINT`. The evidence and the drawing belong to
-root. To look at the drawing on another computer, take a copy: `sudo cat report.html > copy.html`.
+`VIRTAX_API_KEY`. Points you already have work too, by their IDs: `warmscene diff POINT POINT`. The evidence and the
+drawing belong to root. To look at the drawing on another computer, take a copy: `sudo cat report.html > copy.html`.
 
 With `--quiet A,B`, two points between which nothing special happened, `diff` moves what always changes in this machine
 below a line marked *background*. It never leaves anything out: every page and block that changed is counted in exactly
@@ -60,7 +61,7 @@ it were captured as a matter of routine. Then someone comes in through a hole in
 account. The shop's owner runs one command, and between the two moments it captures, the intruder cleans up and leaves:
 
 ```sh
-asroot ./warmscene seal --with ROUTINE1,ROUTINE2 --points 2 --why "Customers see a strange payout account" shop evidence
+asroot ./warmscene seal --with POINT,POINT --points 2 --why "Customers see a strange payout account" MACHINE evidence
 ```
 
 **Whoever logs in now finds nothing.** No process, no port, no file, no line in the log, and the right account.
