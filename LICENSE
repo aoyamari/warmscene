@@ -1,6 +1,7 @@
-Warmscene is in two parts, and each has its own licence.
+Warmscene is in parts, and each has its own licence.
 
-1. Everything in this repository except the folder internal/chain/reader is under the MIT licence below.
+1. Warmscene's own code, which is everything in this repository but the two folders named next, is under the MIT licence
+   below.
 
 2. The folder internal/chain/reader is under the PolyForm Noncommercial License 1.0.0 with the Virtax Small Company
    Exception. Both texts are in internal/chain/reader/licenses. The program in that folder links a part of virtax's
@@ -8,8 +9,11 @@ Warmscene is in two parts, and each has its own licence.
 
    Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
 
-A warmscene program built from this repository carries the program of part 2 inside it. The MIT licence does not cover
-that part, so whoever uses or passes on such a program has to keep to both licences.
+3. The typeface B612 in the folder internal/report/fonts is under the SIL Open Font License 1.1. Its text and its
+   copyright line are in internal/report/fonts/OFL.txt.
+
+A warmscene program built from this repository carries parts 2 and 3 inside it. The MIT licence does not cover them, so
+whoever uses or passes on such a program has to keep to all three licences.
 
 
 MIT License

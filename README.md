@@ -263,12 +263,14 @@ small `main` of ours (`internal/chain/reader`).
 
 ## Licence
 
-Two licences for the code, and a program built from this repository falls under both:
+Two licences for the code, and a program built from this repository falls under both. [LICENSE](LICENSE) says which
+applies where:
 
 - **Warmscene's own code is under the MIT licence.**
 - **`internal/chain/reader` links a part of the virtax core, which is under the PolyForm Noncommercial License 1.0.0**
-  with the Virtax Small Company Exception. So is that folder. Commercial use needs what that licence asks for, whatever
-  the MIT part allows.
+  with the Virtax Small Company Exception. So is that folder, which has
+  [a LICENSE of its own](internal/chain/reader/LICENSE). Commercial use needs what that licence asks for, whatever the MIT
+  part allows.
 
 Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
 

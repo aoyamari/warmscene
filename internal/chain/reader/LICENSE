@@ -1,0 +1,13 @@
+This folder is not under the MIT licence of the rest of Warmscene.
+
+It is under the PolyForm Noncommercial License 1.0.0 with the Virtax Small Company Exception, because the program here
+links a part of the virtax core, which is under these terms. The texts are in this folder:
+
+  licenses/PolyForm-Noncommercial-1.0.0.md                  <https://polyformproject.org/licenses/noncommercial/1.0.0>
+  licenses/LicenseRef-Virtax-Small-Company-Exception.md
+
+Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
+
+The program also holds the crates of virtax's own protocol, which are under the Apache License 2.0, and code of others,
+each under its own licence: licenses/crates.txt and licenses/toolchain.txt. The text of the Apache License is in
+licenses/crates.txt.
