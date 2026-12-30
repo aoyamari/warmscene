@@ -14,7 +14,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -27,7 +26,8 @@ const (
 	pageBytes = 4096
 	chunk     = 1 << 20
 	zeros     = ^uint64(0)
-	mostSaid  = 20 // problems told one by one
+	mostBytes = 1 << 60 // of a memory region or a disk; far more than there is, and two of them still add up
+	mostSaid  = 20      // problems told one by one
 )
 
 type manifest struct {
@@ -98,10 +98,14 @@ func (r *Report) problem(format string, a ...any) {
 // says each point has; and comparing the points page by page gives exactly the changes that were sealed.
 func Folder(path, seal string) *Report {
 	r := &Report{}
-	if to, err := filepath.EvalSymlinks(path); err == nil {
-		path = to
+	// Whatever is opened from here on is opened in this folder. A name or a link that leads out of it is an error.
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		r.problem("the folder cannot be read: %v", err)
+		return r
 	}
-	raw, err := os.ReadFile(filepath.Join(path, "manifest.json"))
+	defer root.Close()
+	raw, err := plainFile(root, "manifest.json")
 	if err != nil {
 		r.problem("the manifest cannot be read: %v", err)
 		return r
@@ -119,9 +123,23 @@ func Folder(path, seal string) *Report {
 		r.problem("the format is %q and not %q", m.Format, format)
 		return r
 	}
-	r.files(path, &m)
-	r.contents(path, &m)
+	found := r.files(root, &m)
+	if r.shape(&m, found) {
+		r.contents(root, &m)
+	}
 	return r
+}
+
+// plainFile reads a file that is one, and not a link or a pipe.
+func plainFile(root *os.Root, name string) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a plain file", name)
+	}
+	return root.ReadFile(name)
 }
 
 func hash(b []byte) string {
@@ -129,18 +147,14 @@ func hash(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (r *Report) files(path string, m *manifest) {
+// files checks that the plain files of the folder are the ones in the manifest, and gives the names of those there are.
+func (r *Report) files(root *os.Root, m *manifest) map[string]bool {
 	found := map[string]bool{}
-	err := filepath.WalkDir(path, func(at string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() {
-			return err
-		}
-		name, err := filepath.Rel(path, at)
-		if err != nil {
-			return err
-		}
-		name = filepath.ToSlash(name)
+	err := fs.WalkDir(root.FS(), ".", func(name string, e fs.DirEntry, err error) error {
 		switch {
+		case err != nil:
+			return err
+		case e.IsDir():
 		case !e.Type().IsRegular():
 			r.problem("%s is not a plain file", name)
 		case name != "manifest.json":
@@ -169,7 +183,7 @@ func (r *Report) files(path string, m *manifest) {
 		if !found[names[i]] {
 			return
 		}
-		f, err := os.Open(filepath.Join(path, names[i]))
+		f, err := root.Open(names[i])
 		if err != nil {
 			wrong[i] = err.Error()
 			return
@@ -188,6 +202,56 @@ func (r *Report) files(path string, m *manifest) {
 		r.Files++
 		r.Bytes += m.Files[names[i]].Size
 	}
+	return found
+}
+
+// shape checks that the manifest says what FORMAT.md has it say, so that whoever reads the points after an ACCEPTED can
+// rely on it. It is no use to look further if it does not.
+func (r *Report) shape(m *manifest, found map[string]bool) bool {
+	good := true
+	wrong := func(format string, a ...any) {
+		good = false
+		r.problem(format, a...)
+	}
+	in := func(part, name string) bool {
+		_, listed := m.Files[name]
+		return listed && found[name] && strings.HasPrefix(name, part+"/")
+	}
+	if len(m.Points) == 0 {
+		wrong("there are no points")
+	}
+	labels, ids := map[string]bool{}, map[string]bool{}
+	for _, p := range m.Points {
+		if p.Label == "" || p.ID == "" || labels[p.Label] || ids[p.ID] {
+			wrong("a point has no name of its own: %q, with the ID %q", p.Label, p.ID)
+		}
+		labels[p.Label], ids[p.ID] = true, true
+		if !in("points", p.State) {
+			wrong("%s: its processor state is not among the files: %q", p.Label, p.State)
+		}
+		if len(p.Memory) == 0 {
+			wrong("%s has no memory", p.Label)
+		}
+		for _, s := range slices.Concat(p.Memory, p.Disks) {
+			if s.Size > mostBytes || s.At > mostBytes {
+				wrong("%s: %s has %d bytes at %d", p.Label, s.called(), s.Size, s.At)
+			}
+			for _, name := range s.Layers {
+				if !in("layers", name) {
+					wrong("%s: a layer of %s is not among the files: %q", p.Label, s.called(), name)
+				}
+			}
+		}
+	}
+	if len(m.Changes) != max(len(m.Points)-1, 0) {
+		wrong("%d comparisons were sealed for %d points", len(m.Changes), len(m.Points))
+	}
+	for _, c := range m.Changes {
+		if !in("changes", c.File) {
+			wrong("the comparison of %s and %s is not among the files: %q", c.From, c.To, c.File)
+		}
+	}
+	return good
 }
 
 // many runs a function for 0..n-1 on every processor.
@@ -216,15 +280,15 @@ type layer struct {
 	runs []run
 }
 
-func openLayer(path string) (*layer, error) {
-	f, err := os.Open(path)
+func openLayer(root *os.Root, name string) (*layer, error) {
+	f, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
 	l := &layer{file: f}
 	if err := l.read(); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return l, nil
 }
@@ -251,14 +315,23 @@ func (l *layer) read() error {
 	if _, err := l.file.ReadAt(rows, int64(table)); err != nil && err != io.EOF {
 		return err
 	}
-	var last uint64
+	last, left := uint64(0), table
 	for ; len(rows) > 0; rows = rows[24:] {
 		x := run{binary.LittleEndian.Uint64(rows[0:8]), binary.LittleEndian.Uint64(rows[8:16]), binary.LittleEndian.Uint64(rows[16:24])}
 		if x.at < last || x.size == 0 || x.at+x.size < x.at || (x.place != zeros && (x.place > table || x.size > table-x.place)) {
 			return broken
 		}
+		if x.place != zeros {
+			if x.size > left { // the same bytes in two runs
+				return broken
+			}
+			left -= x.size
+		}
 		last = x.at + x.size
 		l.runs = append(l.runs, x)
+	}
+	if left != 0 { // bytes in no run
+		return broken
 	}
 	return nil
 }
@@ -292,6 +365,9 @@ func (s *space) put(layers map[string]*layer) (pages, error) {
 		for _, x := range l.runs {
 			if x.at+x.size > s.Size {
 				return nil, fmt.Errorf("%s reaches past the end", name)
+			}
+			if x.place == zeros { // of what only zeros were written to, there is nothing to hash
+				continue
 			}
 			for c := x.at / chunk; c*chunk < x.at+x.size; c++ {
 				touched[c] = true
@@ -347,7 +423,7 @@ func (p pages) content() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (r *Report) contents(path string, m *manifest) {
+func (r *Report) contents(root *os.Root, m *manifest) {
 	layers := map[string]*layer{}
 	defer func() {
 		for _, l := range layers {
@@ -355,29 +431,19 @@ func (r *Report) contents(path string, m *manifest) {
 		}
 	}()
 	for name := range m.Files {
-		if !strings.HasPrefix(name, "layers/") || !fs.ValidPath(name) {
+		if !strings.HasPrefix(name, "layers/") {
 			continue
 		}
-		l, err := openLayer(filepath.Join(path, name))
+		l, err := openLayer(root, name)
 		if err != nil {
 			r.problem("%v", err)
 			continue
 		}
 		layers[name] = l
 	}
-	if len(m.Points) == 0 {
-		r.problem("there are no points")
-	}
-	if len(m.Changes) != max(len(m.Points)-1, 0) {
-		r.problem("%d comparisons were sealed for %d points", len(m.Changes), len(m.Points))
-		return
-	}
 	var before []pages
 	for i, p := range m.Points {
 		r.Points++
-		if _, ok := m.Files[p.State]; !ok {
-			r.problem("%s: its processor state is not among the files", p.Label)
-		}
 		var now []pages
 		for _, s := range slices.Concat(p.Memory, p.Disks) {
 			got, err := s.put(layers)
@@ -391,7 +457,7 @@ func (r *Report) contents(path string, m *manifest) {
 			now = append(now, got)
 		}
 		if i > 0 {
-			r.changes(path, m, i, before, now)
+			r.changes(root, m, i, before, now)
 		}
 		before = now
 	}
@@ -405,14 +471,14 @@ func (s *space) called() string {
 }
 
 // changes compares two points page by page and holds the result against the sealed list.
-func (r *Report) changes(path string, m *manifest, i int, before, now []pages) {
+func (r *Report) changes(root *os.Root, m *manifest, i int, before, now []pages) {
 	older, newer, said := m.Points[i-1], m.Points[i], m.Changes[i-1]
 	pair := older.Label + " to " + newer.Label
-	if said.From != older.Label || said.To != newer.Label || len(older.Memory) != len(newer.Memory) || len(older.Disks) != len(newer.Disks) || !fs.ValidPath(said.File) {
+	if said.From != older.Label || said.To != newer.Label || len(older.Memory) != len(newer.Memory) || len(older.Disks) != len(newer.Disks) {
 		r.problem("%s: the sealed comparison is of other points", pair)
 		return
 	}
-	raw, err := os.ReadFile(filepath.Join(path, said.File))
+	raw, err := plainFile(root, said.File)
 	var c changes
 	if err == nil {
 		err = json.Unmarshal(raw, &c)

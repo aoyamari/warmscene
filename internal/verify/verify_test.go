@@ -36,7 +36,7 @@ func (p points) Points(ids []string, _ *scene.Timer) (map[string]*chain.Point, s
 
 const pages = 900 // of memory, and as many blocks of each disk
 
-func incident(t *testing.T) (scene.Source, evidence.Order) {
+func incident(t testing.TB) (scene.Source, evidence.Order) {
 	t.Helper()
 	random := rand.New(rand.NewPCG(5, 6))
 	m := pooltest.New(t)
@@ -65,7 +65,7 @@ func incident(t *testing.T) (scene.Source, evidence.Order) {
 	return source, order
 }
 
-func sealed(t *testing.T) *evidence.Dir {
+func sealed(t testing.TB) *evidence.Dir {
 	t.Helper()
 	d, err := evidence.Seal(incident(t))
 	if err != nil {
@@ -235,7 +235,7 @@ func TestOtherFiles(t *testing.T) {
 
 // resealed lists the files of a folder anew, as someone would who can change the evidence and wants it to hold
 // together, and gives the seal the folder has then.
-func resealed(t *testing.T, path string) string {
+func resealed(t testing.TB, path string) string {
 	t.Helper()
 	name := filepath.Join(path, "manifest.json")
 	b, err := os.ReadFile(name)

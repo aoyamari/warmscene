@@ -3,9 +3,9 @@ package pool
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
@@ -143,46 +143,46 @@ type copied struct {
 	size uint64 // of the bytes
 }
 
-func openCopy(path string) (*copied, error) {
-	bad := func(format string, a ...any) (*copied, error) {
-		return nil, corrupt("%s: "+format, append([]any{path}, a...)...)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
+// readCopy reads the table of a copy. The file stays the caller's to close if it is not one.
+func readCopy(f *os.File) (*copied, error) {
+	bad := func(what string) (*copied, error) { return nil, corrupt("%s: %s", filepath.Base(f.Name()), what) }
 	l := &copied{file: f}
 	end := make([]byte, runBytes)
 	info, err := f.Stat()
-	if err != nil || info.Size() < runBytes {
-		f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() < runBytes {
 		return bad("it is not a copy of a layer")
 	}
 	if _, err := f.ReadAt(end, info.Size()-runBytes); err != nil || string(end[16:]) != copyMagic {
-		f.Close()
 		return bad("it is not a copy of a layer")
 	}
 	n, table := le.Uint64(end), le.Uint64(end[8:])
 	if n > uint64(info.Size())/runBytes || table > uint64(info.Size()) || table+n*runBytes+runBytes != uint64(info.Size()) {
-		f.Close()
 		return bad("its table is cut short")
 	}
 	b := make([]byte, n*runBytes)
 	if _, err := f.ReadAt(b, int64(table)); err != nil && !errors.Is(err, io.EOF) {
-		f.Close()
 		return nil, err
 	}
 	l.size = table
+	left := table
 	for i := range n {
 		e := extent{le.Uint64(b[i*runBytes:]), le.Uint64(b[i*runBytes+8:]), le.Uint64(b[i*runBytes+16:])}
-		if e.at+e.size < e.at || (e.place != noPlace && (e.place > table || e.size > table-e.place)) {
-			f.Close()
-			return bad("a run reaches past its bytes")
+		if e.place != noPlace {
+			// No byte is in two runs, so a small file cannot claim to be a large layer.
+			if e.place > table || e.size > table-e.place || e.size > left {
+				return bad("a run reaches past its bytes")
+			}
+			left -= e.size
 		}
 		l.extents = append(l.extents, e)
 	}
+	if left != 0 {
+		return bad("it has bytes that are in no run")
+	}
 	if err := l.check(); err != nil {
-		f.Close()
 		return bad("its runs are out of order")
 	}
 	return l, nil
@@ -202,9 +202,9 @@ func (l *copied) load(number uint64, from, to int) (int, []byte, error) {
 	return from, b, err
 }
 
-// Copies puts memory regions and disks together from copies of their layers. File gives the path of a layer's copy.
+// Copies puts memory regions and disks together from copies of their layers. File opens a layer's copy.
 type Copies struct {
-	File func(layer string) (string, bool)
+	File func(layer string) (*os.File, error)
 
 	lock sync.Mutex
 	open map[string]*copied
@@ -216,12 +216,13 @@ func (c *Copies) layer(name string) (layer, error) {
 	if l := c.open[name]; l != nil {
 		return l, nil
 	}
-	path, ok := c.File(name)
-	if !ok {
-		return nil, fmt.Errorf("there is no copy of layer %s", name)
-	}
-	l, err := openCopy(path)
+	f, err := c.File(name)
 	if err != nil {
+		return nil, err
+	}
+	l, err := readCopy(f)
+	if err != nil {
+		f.Close()
 		return nil, err
 	}
 	if c.open == nil {

@@ -36,14 +36,14 @@ var (
 
 // Image is a pool file made by the test, laid out the way virtax 0.1.24 lays one out.
 type Image struct {
-	t     *testing.T
+	t     testing.TB
 	Path  string
 	File  *os.File
 	place int64
 }
 
 // New makes an empty pool file.
-func New(t *testing.T) *Image {
+func New(t testing.TB) *Image {
 	path := filepath.Join(t.TempDir(), "pool.img")
 	file, err := os.Create(path)
 	if err != nil {

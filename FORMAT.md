@@ -17,6 +17,9 @@ file, so the seal covers all of them.
 
 All numbers in binary files are little-endian and have 8 bytes. A page, and a block of a disk, is 4096 bytes.
 
+There is nothing in the folder but these folders and plain files: no link, no pipe, and no file the manifest does not
+list. Every name in the manifest is a path from the folder itself, with `/`, and never leads out of it.
+
 ## manifest.json
 
 | Field | What it is |
@@ -32,6 +35,10 @@ All numbers in binary files are little-endian and have 8 bytes. A page, and a bl
 | `changes` | one entry for each point and the one before it: `from`, `to`, `file`, and how many `pages` and `blocks` changed |
 | `files` | by name: `size`, `sha256`, and for a layer `layer`, virtax's own name of it |
 
+Labels and IDs are not empty, and no two points share one. Every point has at least one memory region. A `state` is one of
+the `files` in `points/`, each of the `layers` is one of those in `layers/`, and the `file` of a comparison is one of
+those in `changes/`. A manifest that says anything else was not written by `seal`, and is refused.
+
 `at` in a memory region, and every address of memory below, is a place in the memory *as virtax keeps it*: one byte
 after another from 0 to the size of the memory. The guest sees the first 3 GiB at the same addresses and the rest from
 4 GiB on.
@@ -46,6 +53,8 @@ What no layer wrote is zeros. A layer is one file:
    are in this file, or 2⁶⁴−1 if the run is all zeros. Runs are in the order of their addresses and never overlap.
    Runs of a disk may begin and end inside a block.
 3. The last 24 bytes: how many runs there are; where the table starts; and the eight characters `WSLAYER1`.
+
+Every byte before the table belongs to exactly one run.
 
 ## Content
 
