@@ -11,7 +11,8 @@ opened by the reader.
 ## Licence
 
 The reader links a part of virtax's core, so it is under virtax's licence for the core and not under Warmscene's:
-PolyForm Noncommercial 1.0.0 with the Virtax Small Company Exception, both in `licenses/`.
+PolyForm Noncommercial 1.0.0 with the Virtax Small Company Exception, both in `licenses/`. The licences of the other
+crates in it are in `licenses/crates.txt`.
 
 Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
 
