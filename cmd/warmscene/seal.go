@@ -21,7 +21,7 @@ stay in the cluster, so that "warmscene open" can run them.
 
 The folder holds all of the machine's memory, and with it every secret that was in there.`)
 	count := set.Int("points", 2, "how many points to capture")
-	every := set.Duration("every", 30*time.Second, "`time` from one capture to the next")
+	every := set.Duration("every", 30*time.Second, "`time` between a point that is ready and the next capture")
 	with := set.String("with", "", "older `points` of the same machine to seal too, with commas between them")
 	why := set.String("why", "", "a `note` for whoever reads the evidence")
 	parse(set, args, 2)
@@ -83,7 +83,6 @@ The folder holds all of the machine's memory, and with it every secret that was 
 			return keep(errors.New("stopped"))
 		case <-time.After(time.Until(next)):
 		}
-		next = time.Now().Add(*every)
 		var p vx.Point
 		if err := vx.Run(ctx, &p, "machine", "capture", m.ID, "--name", fmt.Sprintf("warmscene-%s-%d", stamp, i)); err != nil {
 			return keep(err)
@@ -99,6 +98,7 @@ The folder holds all of the machine's memory, and with it every secret that was 
 			return keep(err)
 		}
 		say("captured %s", p.ID)
+		next = time.Now().Add(*every) // from here and not from the capture, so that a slow disk does not mean one capture after the other
 	}
 	d, err := evidence.Seal(scene.ThisWorker, evidence.Order{Machine: strings.TrimSpace(m.ID + " " + m.Name), Why: *why, Points: points, Folder: folder, Say: say, Context: ctx})
 	if err != nil {
