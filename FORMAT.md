@@ -59,6 +59,9 @@ of the page or block `before` and `after`, in the order of the regions and disks
 them. These three can be found again from the layers, and `warmscene verify` does: the list must have every page and
 block that differs, and no other.
 
+A `file` with an empty `path` is one whose name the guest's kernel no longer had in memory, and whose disk did not have
+the same file at that moment.
+
 The rest of an entry (`now`, `mappings`, `file`, `wasOf` and so on) is what Warmscene read in the guest's own
 structures: which process or file the page belonged to. The seal keeps it from being changed later. It does not make it
 true: someone with root inside the machine can make its kernel say something false.

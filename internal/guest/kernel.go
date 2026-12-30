@@ -498,15 +498,22 @@ type Page struct {
 
 // Cached is a page of a file in memory.
 type Cached struct {
-	Path       string // from the root of the machine if Placed, or else of its filesystem
+	Path       string // from the root of the machine if Placed, or else of its filesystem; empty if the kernel has forgotten it
 	Placed     bool
 	Filesystem string
 	Device     string // such as vda, for a filesystem on a disk
 	Block      uint64 // which 4 KiB of the file
 	Deleted    bool
 	Dirty      bool // newer than the disk
-	inode      uint64
-	space      uint64
+
+	// The file itself, to find it on its disk by.
+	Number uint64
+	Size   uint64
+	Links  uint32
+	Mode   uint16
+
+	inode uint64
+	space uint64
 }
 
 // What says what a page was.
@@ -595,6 +602,10 @@ func (k *Kernel) cached(head, inside uint64) *Cached {
 		Block:      k.pointer(head, "page.__folio_index") + inside,
 		Deleted:    k.u32(k.field(inode, "inode.i_nlink")) == 0,
 		Dirty:      k.pointer(head, "page.flags")&(1<<k.layout.of("PG_dirty")|1<<k.layout.of("PG_writeback")) != 0,
+		Number:     k.pointer(inode, "inode.i_ino"),
+		Size:       k.pointer(inode, "inode.i_size"),
+		Links:      k.u32(k.field(inode, "inode.i_nlink")),
+		Mode:       uint16(k.u32(k.field(inode, "inode.i_mode"))),
 		inode:      inode,
 		space:      space,
 	}

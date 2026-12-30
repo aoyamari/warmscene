@@ -303,16 +303,32 @@ func (m *Moment) what(kept uint64) (guest.Page, uint64) {
 	return m.Kernel.What(at / pool.PageSize), at
 }
 
-// settle gives a cached file its full path when only the disk's own notes say where its filesystem is mounted.
+// settle gives a cached file its full path where the kernel's own names are not enough: when only the disk says where
+// its filesystem is mounted, and when the kernel, short of memory, let go of a file's name and kept its contents.
 func (m *Moment) settle(c *guest.Cached) {
 	if c == nil || c.Placed {
 		return
 	}
 	for i, d := range m.Disks {
-		if c.Device == device(i) && strings.HasPrefix(c.Path, "/") {
+		if c.Device != device(i) {
+			continue
+		}
+		if c.Path == "" && d.FS != nil {
+			c.Path = nameOnDisk(c, d.FS.Files()[uint32(c.Number)])
+		}
+		if strings.HasPrefix(c.Path, "/") {
 			c.Path, c.Placed = at(d.Mount, c.Path), true
 		}
 	}
+}
+
+// nameOnDisk gives a name of a file in memory from the disk of the same moment, if both speak of the same file. A
+// number that the disk still gives to an older file, or a file that has changed since, gets no name.
+func nameOnDisk(c *guest.Cached, n *ext4.Inode) string {
+	if n == nil || len(n.Paths) == 0 || c.Size != n.Size || c.Links != uint32(n.Links) || c.Mode != n.Mode {
+		return ""
+	}
+	return n.Paths[0]
 }
 
 // at gives a path from the root of the machine.

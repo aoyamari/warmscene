@@ -290,8 +290,20 @@ func (s *summary) gone(name string, p Page) {
 	}
 }
 
+// paths gives the one name a cached file goes by, or none.
+func paths(c *guest.Cached) []string {
+	if c.Path == "" {
+		return nil
+	}
+	return []string{c.Path}
+}
+
 func (s *summary) cached(p Page, f *files) {
 	c := p.Now.File
+	name := c.Path
+	if name == "" {
+		name = "files whose names are not in memory any more"
+	}
 	for i := range s.Disks {
 		if c.Device != device(i) {
 			continue
@@ -306,7 +318,7 @@ func (s *summary) cached(p Page, f *files) {
 		}
 		if !ok && c.Dirty { // written so lately that not even its name is on the disk
 			r := s.row("cached "+c.Path, func(r *Row) {
-				r.Kind, r.Name, r.Paths, r.Status, r.Disk, r.OnlyMemory = "file", c.Path, []string{c.Path}, "new", s.Disks[i].Name, true
+				r.Kind, r.Name, r.Paths, r.Status, r.Disk, r.OnlyMemory = "file", name, paths(c), "new", s.Disks[i].Name, true
 			})
 			r.Pages++
 			s.holders(r, c)
@@ -316,7 +328,7 @@ func (s *summary) cached(p Page, f *files) {
 		return
 	}
 	r := s.row("cached "+c.Filesystem+" "+c.Path, func(r *Row) {
-		r.Kind, r.Name, r.Paths, r.Status, r.OnlyMemory = "file", c.Path, []string{c.Path}, "changed", true
+		r.Kind, r.Name, r.Paths, r.Status, r.OnlyMemory = "file", name, paths(c), "changed", true
 		if c.Deleted {
 			r.Name += " (deleted)"
 		}

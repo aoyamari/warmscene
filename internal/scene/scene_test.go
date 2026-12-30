@@ -3,6 +3,7 @@ package scene
 import (
 	"testing"
 
+	"github.com/aoyamari/warmscene/internal/ext4"
 	"github.com/aoyamari/warmscene/internal/guest"
 )
 
@@ -94,5 +95,27 @@ func TestBackground(t *testing.T) {
 	s = Summarize(between([]*guest.Process{busy}, []*guest.Process{busy}, changed(busy, 1)), nil)
 	if find(t, s, "busy").Background {
 		t.Error("without a baseline nothing a process did is background")
+	}
+}
+
+func TestNameOnDisk(t *testing.T) {
+	disk := &ext4.Inode{Number: 12, Mode: 0x81a4, Links: 2, Size: 700, Paths: []string{"/a", "/b"}}
+	same := guest.Cached{Number: 12, Mode: 0x81a4, Links: 2, Size: 700}
+	if got := nameOnDisk(&same, disk); got != "/a" {
+		t.Errorf("%q", got)
+	}
+	for what, change := range map[string]func(*guest.Cached){
+		"grown":          func(c *guest.Cached) { c.Size++ },
+		"another kind":   func(c *guest.Cached) { c.Mode = 0x41ed },
+		"a name removed": func(c *guest.Cached) { c.Links-- },
+	} {
+		other := same
+		change(&other)
+		if got := nameOnDisk(&other, disk); got != "" {
+			t.Errorf("%s: named %q", what, got)
+		}
+	}
+	if nameOnDisk(&same, nil) != "" || nameOnDisk(&same, &ext4.Inode{Mode: same.Mode, Links: 2, Size: 700}) != "" {
+		t.Error("named without a name")
 	}
 }
