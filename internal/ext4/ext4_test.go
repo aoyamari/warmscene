@@ -3,6 +3,7 @@ package ext4
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -262,7 +263,18 @@ func TestRefuses(t *testing.T) {
 		}
 		f.Close()
 	}
-	if _, err := Open(bytes.NewReader(make([]byte, 1<<20)), 1<<20); err == nil {
-		t.Error("zeros were not refused")
+	for _, size := range []uint64{0, 512, 1 << 20} {
+		if _, err := Open(bytes.NewReader(make([]byte, size)), size); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%d bytes of zeros: %v", size, err)
+		}
+	}
+	// A disk that cannot be read is no sign of another filesystem.
+	damaged := errors.New("damaged")
+	if _, err := Open(fails{damaged}, 1<<20); !errors.Is(err, damaged) || errors.Is(err, ErrUnsupported) {
+		t.Errorf("a disk that cannot be read: %v", err)
 	}
 }
+
+type fails struct{ err error }
+
+func (f fails) ReadAt([]byte, int64) (int, error) { return 0, f.err }

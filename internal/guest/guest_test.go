@@ -139,7 +139,18 @@ func TestOpenRefusesAnotherKernel(t *testing.T) {
 	if _, err := Open(tables()[1:], state); !errors.Is(err, ErrUnknown) {
 		t.Errorf("with a part of the memory missing: %v", err)
 	}
+	// A page that cannot be read is no sign of another kernel.
+	damaged := errors.New("damaged")
+	regions := tables()
+	regions[0].ReaderAt = fails{damaged}
+	if _, err := Open(regions, state); !errors.Is(err, damaged) || errors.Is(err, ErrUnknown) {
+		t.Errorf("with memory that cannot be read: %v", err)
+	}
 }
+
+type fails struct{ err error }
+
+func (f fails) ReadAt([]byte, int64) (int, error) { return 0, f.err }
 
 // TestLayouts checks every table in kernels/ for what each name needs to be.
 func TestLayouts(t *testing.T) {

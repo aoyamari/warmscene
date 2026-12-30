@@ -122,6 +122,8 @@ two times it was asked, or its kernel does not say what such a page is for.
 - The names come from the guest's kernel. Root inside the machine can lie to it. `verify` checks the bytes and the list
   of changes; it cannot check that a process told the truth about its name.
 - Processes that began and ended between two points leave only pages nobody has any more. They are counted, not named.
+- virtax's pool keeps checksums of memory, but none of the data of a disk. If the pool file was damaged there before
+  the sealing, Warmscene cannot notice.
 - If the machine is busy while a point is captured, a small share of pages is caught in between: the page and the
   kernel's note about it are of different instants. With the workload held still at the capture there were none.
 

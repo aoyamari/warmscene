@@ -102,8 +102,11 @@ func Open(dev io.ReaderAt, size uint64) (*FS, error) {
 func (fs *FS) super(size uint64) error {
 	sb := make([]byte, 1024)
 	if fs.BlockSize == 0 {
+		if size < 2048 {
+			return unsupported("the disk has no room for one")
+		}
 		if _, err := fs.dev.ReadAt(sb, 1024); err != nil {
-			return unsupported("%v", err)
+			return fmt.Errorf("the superblock: %w", err)
 		}
 	} else {
 		// After the replay, read it through the overlay.

@@ -110,13 +110,20 @@ func Open(regions []Region, state []byte) (*Kernel, error) {
 			for _, root := range []uint64{cpu.cr3 & address, cpu.cr3 & address &^ pageSize} {
 				k := &Kernel{Build: l.name, layout: l, memory: memory{regions: regions, stretches: where, pages: map[uint64][]byte{}, root: root}}
 				k.slide = cpu.lstar - l.symbol("entry_SYSCALL_64")
-				if string(k.read(l.symbol("linux_banner")+k.slide, len(l.banner)+1)) != l.banner+"\n" {
-					continue
+				found := string(k.read(l.symbol("linux_banner")+k.slide, len(l.banner)+1)) == l.banner+"\n"
+				if found {
+					err = k.walk()
 				}
-				if err := k.walk(); err != nil {
+				// A page that cannot be read reads as zeros, and so looks like another kernel. It is not one.
+				if k.failed != nil {
+					return nil, k.failed
+				}
+				if err != nil {
 					return nil, err
 				}
-				return k, k.failed
+				if found {
+					return k, nil
+				}
 			}
 		}
 	}
