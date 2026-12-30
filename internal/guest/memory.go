@@ -61,8 +61,8 @@ func stretches(size, growth uint64) []stretch {
 	return out
 }
 
-// kept gives the place in the machine's memory that a guest physical address has.
-func (m *memory) kept(at uint64) (uint64, bool) {
+// Kept gives the place in the machine's memory that a guest physical address has.
+func (m *memory) Kept(at uint64) (uint64, bool) {
 	for _, s := range m.stretches {
 		if at >= s.at && at-s.at < s.size {
 			return at - s.at + s.kept, true
@@ -88,7 +88,7 @@ func (m *memory) page(number uint64) []byte {
 	if b := m.pages[number]; b != nil {
 		return b
 	}
-	at, ok := m.kept(number * pageSize)
+	at, ok := m.Kept(number * pageSize)
 	if !ok {
 		return zeros
 	}

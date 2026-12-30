@@ -44,12 +44,12 @@ func TestStretches(t *testing.T) {
 		}
 		for kept := uint64(0); kept < c.size+c.growth; kept += gib/4 + 4096 {
 			at, ok := m.Address(kept)
-			back, again := m.kept(at)
+			back, again := m.Kept(at)
 			if !ok || !again || back != kept {
 				t.Errorf("%d + %d: %#x is at %#x and comes back as %#x", c.size, c.growth, kept, at, back)
 			}
 		}
-		if _, ok := m.kept(3*gib + 4096); ok {
+		if _, ok := m.Kept(3*gib + 4096); ok {
 			t.Error("there is memory in the hole")
 		}
 		if _, ok := m.Address(c.size + c.growth); ok {

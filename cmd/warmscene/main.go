@@ -28,6 +28,7 @@ const usage = `warmscene shows what an incident changed in a virtax machine, and
   warmscene diff A B                what changed between two points: which processes, which files
   warmscene open POINT [-- COMMAND] run the machine again from a point, alone, with no way out
   warmscene verify FOLDER SEAL      check evidence, on any computer
+  warmscene report FOLDER FILE      draw evidence as one web page: a map of the memory, moment after moment
   warmscene maps POINT              list every page of every process
 
 Each command says more with --help. seal, maps, and diff without --in read the worker's own files, so they run as root
@@ -80,6 +81,8 @@ func run(ctx context.Context, args []string) error {
 		return open(ctx, args[1:])
 	case "verify":
 		return check(args[1:])
+	case "report":
+		return draw(args[1:])
 	case "maps":
 		return listMaps(args[1:])
 	case "help", "--help", "-h":

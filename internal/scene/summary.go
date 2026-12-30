@@ -40,11 +40,17 @@ type Row struct {
 	key string
 }
 
+// Key is the same for the same process, file or part of the kernel in every summary of one machine.
+func (r *Row) Key() string { return r.key }
+
 // Summary is a diff that a person can read. Every changed page and block is counted in exactly one row.
 type Summary struct {
 	Rows   []*Row `json:"rows"`
 	Pages  int    `json:"pages"`
 	Blocks int    `json:"blocks"`
+
+	PageRows  []*Row   `json:"-"` // the row of each page of the diff
+	BlockRows [][]*Row `json:"-"` // of each block of each disk
 }
 
 // Quiet is what changed in a pair of points between which nothing was done.
@@ -79,20 +85,24 @@ func (s *summary) row(key string, fill func(*Row)) *Row {
 func Summarize(d *Diff, quiet Quiet) *Summary {
 	s := &summary{d, map[string]*Row{}}
 	files := s.files()
+	out := &Summary{Pages: len(d.Pages)}
 	for _, p := range d.Pages {
-		s.page(p, files)
+		r := s.page(p, files)
+		r.Pages++
+		out.PageRows = append(out.PageRows, r)
 	}
 	for _, dd := range d.Disks {
+		out.Blocks += len(dd.Blocks)
+		var rows []*Row
 		for _, b := range dd.Blocks {
-			s.block(dd, b, files)
+			r := s.block(dd, b, files)
+			r.Blocks++
+			rows = append(rows, r)
 		}
+		out.BlockRows = append(out.BlockRows, rows)
 	}
 	s.processes()
 
-	out := &Summary{Pages: len(d.Pages)}
-	for _, dd := range d.Disks {
-		out.Blocks += len(dd.Blocks)
-	}
 	for _, r := range s.rows {
 		r.Usual = quiet[r.key]
 		n := r.Pages + r.Blocks
@@ -238,17 +248,16 @@ func anonymous(c *guest.Cached) bool {
 	return c.Filesystem == "tmpfs" && !strings.HasPrefix(c.Path, "/")
 }
 
-func (s *summary) page(p Page, f *files) {
+// page gives the row a changed page belongs in.
+func (s *summary) page(p Page, f *files) *Row {
 	now := p.Now
 	var owner *guest.Process
 	section := string(now.Kind)
 	switch {
 	case s.B.Kernel == nil:
-		s.kernelRow("memory of a kernel this program does not know").Pages++
-		return
+		return s.kernelRow("memory of a kernel this program does not know")
 	case now.Kind == guest.KindFile && !(anonymous(now.File) && len(now.Mappings) > 0):
-		s.cached(p, f)
-		return
+		return s.cached(p, f)
 	case now.Kind == guest.KindFile:
 		owner, section = now.Mappings[0].Process, "shared memory"
 	case now.Kind == guest.KindProcess:
@@ -258,37 +267,34 @@ func (s *summary) page(p Page, f *files) {
 	}
 	switch now.Kind {
 	case guest.KindLeft:
-		s.gone("memory a process let go of, not free yet", p)
-		return
+		return s.gone("memory a process let go of, not free yet", p)
 	case guest.KindFree:
-		s.gone("free memory that something wrote and gave back", p)
-		return
+		return s.gone("free memory that something wrote and gave back", p)
 	}
 	if owner == nil || owner.Kernel || owner.PID == 0 {
 		name := string(now.Kind)
 		if now.Kind == guest.KindOwn {
 			name = now.Name
 		}
-		s.kernelRow(name).Pages++
-		return
+		return s.kernelRow(name)
 	}
 	r := s.processRow(owner)
-	r.Pages++
 	r.Sections[section]++
 	if now.Kind == guest.KindProcess && now.Mappings[0].Execute {
 		r.Executable++
 	}
+	return r
 }
 
-// gone counts a page that changed and that nobody has any more. A program that came and went between the two points
+// gone gives the row of a page that changed and that nobody has any more. A program that came and went between the two points
 // leaves no other trace in memory than such pages.
-func (s *summary) gone(name string, p Page) {
+func (s *summary) gone(name string, p Page) *Row {
 	r := s.row("gone "+name, func(r *Row) { r.Kind, r.Name, r.Before = "gone", name, map[string]int{} })
-	r.Pages++
 	if len(p.Was.Mappings) > 0 && p.Was.File == nil {
 		was := p.Was.Mappings[0].Process
 		r.Before[fmt.Sprintf("%s/%d", was.Name, was.PID)]++
 	}
+	return r
 }
 
 // paths gives the one name a cached file goes by, or none.
@@ -299,7 +305,7 @@ func paths(c *guest.Cached) []string {
 	return []string{c.Path}
 }
 
-func (s *summary) cached(p Page, f *files) {
+func (s *summary) cached(p Page, f *files) *Row {
 	c := p.Now.File
 	name := c.Path
 	if name == "" {
@@ -312,21 +318,14 @@ func (s *summary) cached(p Page, f *files) {
 		id, ok := f.byPath[i][c.Path]
 		st := f.byID[id]
 		if ok && (c.Dirty || st.before == nil || f.blocks[id] > 0) {
-			r := s.fileRow(id, st)
-			r.Pages++
-			s.holders(r, c)
-			return
+			return s.holders(s.fileRow(id, st), c)
 		}
 		if !ok && c.Dirty { // written so lately that not even its name is on the disk
-			r := s.row("cached "+c.Path, func(r *Row) {
+			return s.holders(s.row("cached "+c.Path, func(r *Row) {
 				r.Kind, r.Name, r.Paths, r.Status, r.Disk, r.OnlyMemory = "file", name, paths(c), "new", s.Disks[i].Name, true
-			})
-			r.Pages++
-			s.holders(r, c)
-			return
+			}), c)
 		}
-		s.row("file read", func(r *Row) { r.Kind, r.Name, r.Status = "file", "files read from the disks", "read" }).Pages++
-		return
+		return s.row("file read", func(r *Row) { r.Kind, r.Name, r.Status = "file", "files read from the disks", "read" })
 	}
 	r := s.row("cached "+c.Filesystem+" "+c.Path, func(r *Row) {
 		r.Kind, r.Name, r.Paths, r.Status, r.OnlyMemory = "file", name, paths(c), "changed", true
@@ -340,31 +339,31 @@ func (s *summary) cached(p Page, f *files) {
 	if p.Was.File != nil && p.Was.File.Path == c.Path {
 		r.Status = "changed"
 	}
-	r.Pages++
-	s.holders(r, c)
+	return s.holders(r, c)
 }
 
-func (s *summary) holders(r *Row, c *guest.Cached) {
+// holders adds who has a file open to its row.
+func (s *summary) holders(r *Row, c *guest.Cached) *Row {
 	for _, p := range s.B.Kernel.Holders(c) {
 		if name := fmt.Sprintf("%s/%d", p.Name, p.PID); !slices.Contains(r.Holders, name) {
 			r.Holders = append(r.Holders, name)
 		}
 	}
+	return r
 }
 
-func (s *summary) block(dd *DiskDiff, b Block, f *files) {
+// block gives the row a changed block belongs in.
+func (s *summary) block(dd *DiskDiff, b Block, f *files) *Row {
 	index := slices.Index(s.Disks, dd)
 	if dd.after.FS == nil {
-		s.row("disk "+dd.Name, func(r *Row) {
+		return s.row("disk "+dd.Name, func(r *Row) {
 			r.Kind, r.Name, r.Status, r.Disk = "file", "disk "+dd.Name+", which has no ext4 filesystem", "changed", dd.Name
-		}).Blocks++
-		return
+		})
 	}
 	for _, o := range b.Now {
 		if o.Inode != nil && o.Inode.Number >= 11 && (o.Kind == ext4.KindData || o.Kind == ext4.KindDirectory) {
 			id := fileID{index, o.Inode.Number, o.Inode.Generation}
-			s.fileRow(id, f.byID[id]).Blocks++
-			return
+			return s.fileRow(id, f.byID[id])
 		}
 	}
 	name := "filesystem bookkeeping"
@@ -374,7 +373,7 @@ func (s *summary) block(dd *DiskDiff, b Block, f *files) {
 	case ext4.KindFree:
 		name = "blocks in no file"
 	}
-	s.row("kernel "+dd.Name+" "+name, func(r *Row) { r.Kind, r.Name, r.Disk = "kernel", dd.Name+": "+name, dd.Name }).Blocks++
+	return s.row("kernel "+dd.Name+" "+name, func(r *Row) { r.Kind, r.Name, r.Disk = "kernel", dd.Name+": "+name, dd.Name })
 }
 
 // processes adds the processes that came and went, and the sockets that are new.
