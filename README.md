@@ -64,7 +64,8 @@ account. The shop's owner runs one command, and between the two moments it captu
 asroot ./warmscene seal --with POINT,POINT --points 2 --why "Customers see a strange payout account" MACHINE evidence
 ```
 
-**Whoever logs in now finds nothing.** No process, no port, no file, no line in the log, and the right account.
+**Whoever logs in now sees nothing wrong.** No process, no port, no stolen file, no line in the log, and the right
+account. All that is left on the disk are a few more compiled modules in Python's own cache.
 
 **What came**, by `diff --in evidence --quiet P0,P1 P1 P2`. Eleven lines about Python's own files are left out here:
 
@@ -261,6 +262,21 @@ All of it was written for the virtax holiday hackathon, from 29 December 2026 on
 the guest's kernel, the evidence format, the checker, and the drawing. Nothing in virtax is patched, replaced or
 restarted. One part is virtax's own: the program that replays the cluster's record is built from virtax's source, with a
 small `main` of ours (`internal/chain/reader`).
+
+## The one binary in this repository
+
+`internal/chain/reader/chain-reader-0.1.24` replays the cluster's record, and is here so that building Warmscene takes
+nothing but Go. There is no other compiled program in the repository.
+
+| | |
+|---|---|
+| sha256 | `92d2bead821b6e7f332a57410e811e466897bd1a928659ef7f33571bbce74f1e` |
+| Source | [`order.rs`](internal/chain/reader/order.rs) and virtax at commit `f7e1cdbd367136525934cd8ce0f84f4637a5a61b`, tag `v0.1.24` |
+| Compiler | Rust 1.100.1, linked by zig 0.13.0 |
+| To build it again | `internal/chain/reader/build-reader.sh`, about six minutes on four cores, no root |
+
+It can be built again byte for byte: two separate builds, each with downloads of its own and on another computer than
+the first, gave this same hash, and you can compare it for yourself, because the script ends by doing just that.
 
 ## Licence
 

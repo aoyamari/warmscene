@@ -8,3 +8,4 @@ api-key
 .virtax-state/
 cluster.toml
 /evidence/
+build-reader.*/

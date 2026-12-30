@@ -1,6 +1,6 @@
 Besides the crates in crates.txt, the program holds what the compiler and the linker put into every program they make.
 
-The Rust standard library, of Rust 1.100
+The Rust standard library, of Rust 1.100.1
   MIT OR Apache-2.0, Copyright (c) The Rust Project Contributors
   https://github.com/rust-lang/rust
 libunwind of LLVM, as zig 0.13.0 has it
