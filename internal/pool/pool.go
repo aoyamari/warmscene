@@ -32,6 +32,8 @@ const (
 	kindState  = 4
 )
 
+var kinds = map[byte]Kind{kindLog: Disk, kindMap: Disk, kindMemory: Memory, kindState: State}
+
 var (
 	castagnoli = crc32.MakeTable(crc32.Castagnoli)
 	le         = binary.LittleEndian
@@ -71,15 +73,63 @@ func Open(path string) (*Pool, error) {
 		file.Close()
 		return nil, err
 	}
-	p := &Pool{file: file, segments: map[segmentKey][]segment{}}
 	var places []int64
 	for at := int64(0); at < info.Size(); at += segmentSize {
 		if holdsData(file, at) {
 			places = append(places, at)
 		}
 	}
+	p, err := index(file, places, func(byte, string) error { return nil })
+	if err != nil {
+		file.Close()
+	}
+	return p, err
+}
+
+// Layer names what segments are of. A processor state has the name of its point.
+type Layer struct {
+	Kind Kind
+	Name string
+}
+
+// OpenAt opens a pool of which only some layers are wanted, and where all of their segments are is known already. It
+// reads no other header. If a place does not hold a segment of these layers, or a layer that cannot be empty has none,
+// what was known is wrong or old, and the error is an ErrCorrupt.
+func OpenAt(path string, places []int64, layers []Layer) (*Pool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	wanted := map[Layer]bool{}
+	for _, l := range layers {
+		wanted[l] = l.Kind == Disk // nothing may ever have been written to it
+	}
+	p, err := index(file, places, func(kind byte, name string) error {
+		l := Layer{kinds[kind], name}
+		if _, ok := wanted[l]; !ok {
+			return corrupt("a place in the pool does not hold what it was known to hold")
+		}
+		wanted[l] = true
+		return nil
+	})
+	for l, found := range wanted {
+		if err == nil && !found {
+			err = corrupt("no place is known for %s layer %s", l.Kind, l.Name)
+		}
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+// index reads the headers at some places and tells seen what each segment is of. A place without a header was never
+// used, or was given back and not yet written again: its kind is 0.
+func index(file *os.File, places []int64, seen func(kind byte, name string) error) (*Pool, error) {
+	p := &Pool{file: file, segments: map[segmentKey][]segment{}}
 	headers := make([][]byte, len(places))
-	err = each(len(places), func(i int) error {
+	err := each(len(places), func(i int) error {
 		header := make([]byte, PageSize)
 		if _, err := file.ReadAt(header, places[i]); err != nil {
 			return err
@@ -88,18 +138,23 @@ func Open(path string) (*Pool, error) {
 		return nil
 	})
 	if err != nil {
-		file.Close()
 		return nil, err
 	}
 	for i, h := range headers {
 		if !sealed(h, "VXSG") || h[6] < kindLog || h[6] > kindState || int64(le.Uint64(h[24:])) != places[i] {
-			continue // never used, or given back and not yet written again
+			if err := seen(0, ""); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		n := int(le.Uint16(h[40:]))
 		if 48+n > PageSize-4 {
 			return nil, corrupt("a segment's layer name is too long")
 		}
 		key := segmentKey{h[6], string(h[48 : 48+n])}
+		if err := seen(key.kind, key.layer); err != nil {
+			return nil, err
+		}
 		p.segments[key] = append(p.segments[key], segment{le.Uint32(h[8:]), places[i]})
 	}
 	return p, nil

@@ -27,10 +27,11 @@ const (
 // Kind says whether a layer is of a machine's memory or of a disk.
 type Kind string
 
-// The kinds of layer.
+// The kinds of layer. A point's processor state is kept like one.
 const (
 	Memory Kind = "memory"
 	Disk   Kind = "disk"
+	State  Kind = "state"
 )
 
 func (p *Pool) layer(kind Kind, name string) (layer, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,28 +36,81 @@ type Worker struct {
 	Record string // the worker's copy of the cluster's record
 
 	Context context.Context // ends the reading of the record early; nil never does
+
+	whole bool // take nothing from before, and look at every segment of the pool
 }
 
 // ThisWorker is where virtax-worker 0.1.24 keeps them.
 var ThisWorker = Worker{Pool: "/var/lib/virtax/pool.img", Record: "/var/lib/virtax/worker"}
 
-// Points reads the chains from the cluster's record.
+// Points reads the chains from the cluster's record, which also says where in the pool their layers are.
 func (w Worker) Points(ids []string, timer *Timer) (map[string]*chain.Point, Store, error) {
 	ctx := w.Context
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if w.whole {
+		points, err := chain.ReadWhole(ctx, w.Record, ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		timer.done("order, all of the record")
+		p, err := pool.Open(w.Pool)
+		if err != nil {
+			return nil, nil, err
+		}
+		timer.done("pool, every segment")
+		return points, p, nil
 	}
 	points, err := chain.Read(ctx, w.Record, ids)
 	if err != nil {
 		return nil, nil, err
 	}
 	timer.done("order")
-	p, err := pool.Open(w.Pool)
+	p, err := pool.OpenAt(w.Pool, places(points), layers(points))
 	if err != nil {
 		return nil, nil, err
 	}
 	timer.done("pool")
 	return points, p, nil
+}
+
+// Surely does something with points, and once more if the pool does not hold what it should: then what was known of the
+// points may be old, so the second time the record and the pool are read from end to end.
+func Surely[T any](from Source, do func(Source) (T, error)) (T, error) {
+	out, err := do(from)
+	if w, ok := from.(Worker); ok && !w.whole && errors.Is(err, pool.ErrCorrupt) {
+		w.whole = true
+		return do(w)
+	}
+	return out, err
+}
+
+func places(points map[string]*chain.Point) []int64 {
+	var out []int64
+	for _, p := range points {
+		out = append(out, p.Places...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func layers(points map[string]*chain.Point) []pool.Layer {
+	var out []pool.Layer
+	for id, p := range points {
+		out = append(out, pool.Layer{Kind: pool.State, Name: id})
+		for _, r := range p.Memory {
+			for _, name := range r.Layers {
+				out = append(out, pool.Layer{Kind: pool.Memory, Name: name})
+			}
+		}
+		for _, d := range p.Disks {
+			for _, name := range d.Layers {
+				out = append(out, pool.Layer{Kind: pool.Disk, Name: name})
+			}
+		}
+	}
+	return out
 }
 
 // Moment is one point, opened.
@@ -208,11 +262,16 @@ type Diff struct {
 	Compared pool.Compared
 	Pages    []Page
 	Disks    []*DiskDiff
+	Left     map[string]*Left // by the keys of the processes that ended
 	Stages   []Stage
 }
 
 // Compare says what changed between two points, and what each change was.
 func Compare(from Source, a, b string) (*Diff, error) {
+	return Surely(from, func(from Source) (*Diff, error) { return comparePoints(from, a, b) })
+}
+
+func comparePoints(from Source, a, b string) (*Diff, error) {
 	timer := newTimer()
 	store, moments, err := Open(from, []string{a, b}, timer)
 	if err != nil {
@@ -270,6 +329,7 @@ func compare(store Store, a, b *Moment, timer *Timer) (*Diff, error) {
 		a.settle(d.Pages[i].Was.File)
 		b.settle(d.Pages[i].Now.File)
 	}
+	d.follow()
 	for _, m := range []*Moment{a, b} {
 		if m.Kernel != nil && m.Kernel.Failed() != nil {
 			return nil, m.Kernel.Failed()
@@ -334,20 +394,24 @@ func nameOnDisk(c *guest.Cached, n *ext4.Inode) string {
 // at gives a path from the root of the machine.
 func at(mount, path string) string { return filepath.Join("/", mount, path) }
 
-// Kernel opens the guest kernel of one point.
-func Kernel(from Source, id string) (*guest.Kernel, func(), error) {
-	store, moments, err := Open(from, []string{id}, newTimer())
-	if err != nil {
-		return nil, nil, err
-	}
-	m := moments[0]
-	if err := m.Explain(store); err != nil {
-		store.Close()
-		return nil, nil, err
-	}
-	if m.Kernel == nil {
-		store.Close()
-		return nil, nil, errors.New(m.KernelReason)
-	}
-	return m.Kernel, func() { store.Close() }, nil
+// Kernel opens the guest kernel of one point. The store it reads from is to be closed after it.
+func Kernel(from Source, id string) (*guest.Kernel, Store, error) {
+	var store Store
+	kernel, err := Surely(from, func(from Source) (*guest.Kernel, error) {
+		opened, moments, err := Open(from, []string{id}, newTimer())
+		if err != nil {
+			return nil, err
+		}
+		m := moments[0]
+		if err = m.Explain(opened); err == nil && m.Kernel == nil {
+			err = errors.New(m.KernelReason)
+		}
+		if err != nil {
+			opened.Close()
+			return nil, err
+		}
+		store = opened
+		return m.Kernel, nil
+	})
+	return kernel, store, err
 }

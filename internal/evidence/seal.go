@@ -44,6 +44,10 @@ type copier interface {
 // Seal writes the evidence of a few points of one machine and gives it back open. The folder appears under its name
 // only once it is whole.
 func Seal(from scene.Source, o Order) (*Dir, error) {
+	return scene.Surely(from, func(from scene.Source) (*Dir, error) { return seal(from, o) })
+}
+
+func seal(from scene.Source, o Order) (*Dir, error) {
 	if _, err := os.Lstat(o.Folder); !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%s is there already", o.Folder)
 	}

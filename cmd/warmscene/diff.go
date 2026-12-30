@@ -100,6 +100,14 @@ func print(d *scene.Diff, s *scene.Summary) {
 		for _, who := range slices.Sorted(maps.Keys(r.Before)) {
 			fmt.Printf("\n%43s %d pages were %s before", "", r.Before[who], who)
 		}
+		if l := r.Left; l != nil && l.Had > 0 {
+			fmt.Printf("\n%43s had %d pages of its own, %.1f MiB", "", l.Had, float64(l.Had)/256)
+			fmt.Printf("\n%43s %6d are in no use and still hold its bytes", "", len(l.Whole))
+			fmt.Printf("\n%43s %6d are in no use and were overwritten", "", len(l.Overwritten))
+			for _, who := range slices.Sorted(maps.Keys(l.Taken)) {
+				fmt.Printf("\n%43s %6d belong to %s now", "", l.Taken[who], who)
+			}
+		}
 		for _, x := range r.Sockets {
 			fmt.Printf("\n%43s socket %s", "", x)
 		}

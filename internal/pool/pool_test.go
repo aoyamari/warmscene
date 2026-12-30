@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/aoyamari/warmscene/internal/pooltest"
@@ -314,5 +315,43 @@ func TestState(t *testing.T) {
 	}
 	if _, err := p.State("another"); !errors.Is(err, ErrCorrupt) {
 		t.Errorf("a point that is not there: %v", err)
+	}
+}
+
+func TestOpenAt(t *testing.T) {
+	m := pooltest.New(t)
+	m.Memory("base", full(0, 1), full(3, 2))
+	m.Memory("other", full(0, 9))
+	m.Disk("root", full(0, 1))
+	places := []int64{lookup(t, m, kindMemory, "base", 0), lookup(t, m, kindLog, "root", 0), lookup(t, m, kindMap, "root", 0)}
+	layers := []Layer{{Memory, "base"}, {Disk, "root"}, {Disk, "never written"}}
+
+	p, err := OpenAt(m.Path, places, layers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if len(p.segments) != 3 {
+		t.Errorf("%d layers", len(p.segments))
+	}
+	if _, err := p.Memory(0, 16*PageSize, []string{"base"}); err != nil {
+		t.Error(err)
+	}
+	if _, err := p.Memory(0, 16*PageSize, []string{"other"}); !errors.Is(err, ErrCorrupt) {
+		t.Error("read a layer that was not asked for:", err)
+	}
+	for name, x := range map[string]struct {
+		places []int64
+		layers []Layer
+	}{
+		"a place of another layer":  {append(slices.Clone(places), lookup(t, m, kindMemory, "other", 0)), layers},
+		"a place that is not used":  {append(slices.Clone(places), 0), layers},
+		"memory without a place":    {places[1:], layers},
+		"a point without its state": {places, append(slices.Clone(layers), Layer{State, "point"})},
+		"the same name, not memory": {places, []Layer{{Disk, "base"}, {Disk, "root"}}},
+	} {
+		if _, err := OpenAt(m.Path, x.places, x.layers); !errors.Is(err, ErrCorrupt) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

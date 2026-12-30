@@ -1,10 +1,16 @@
 package scene
 
 import (
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/aoyamari/warmscene/internal/ext4"
 	"github.com/aoyamari/warmscene/internal/guest"
+	"github.com/aoyamari/warmscene/internal/pool"
 )
 
 // changed gives n changed pages that belong to a process.
@@ -117,5 +123,74 @@ func TestNameOnDisk(t *testing.T) {
 	}
 	if nameOnDisk(&same, nil) != "" || nameOnDisk(&same, &ext4.Inode{Mode: same.Mode, Links: 2, Size: 700}) != "" {
 		t.Error("named without a name")
+	}
+}
+
+func TestFate(t *testing.T) {
+	ran, parent := &guest.Process{PID: 7, Name: "ran"}, &guest.Process{PID: 1, Name: "parent"}
+	of := func(p *guest.Process) guest.Page {
+		return guest.Page{Kind: guest.KindProcess, Mappings: []guest.Mapping{{Process: p}}}
+	}
+	was := map[uint64]guest.Page{0: {Kind: guest.KindOwn}, 8: {Kind: guest.KindFile, Mappings: of(ran).Mappings}}
+	now := map[uint64]guest.Page{
+		1: {Kind: guest.KindFree}, 2: {Kind: guest.KindLeft}, 3: {Kind: guest.KindFree}, 4: of(parent), 5: {Kind: guest.KindFile},
+		6: {Kind: guest.KindSlab}, 7: {Kind: guest.KindStack, Process: &guest.Process{Name: "kworker", Kernel: true}}, 9: {Kind: guest.KindTable, Process: parent},
+	}
+	left := fate([]uint64{9, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8}, map[uint64]bool{3 * 4096: true, 4 * 4096: true}, func(n uint64) guest.Page {
+		if p, ok := was[n]; ok {
+			return p
+		}
+		return of(ran)
+	}, func(n uint64) guest.Page { return now[n] })
+	want := &Left{Had: 8, Whole: []uint64{1 * 4096, 2 * 4096}, Overwritten: []uint64{3 * 4096}, Taken: map[string]int{"parent/1": 2, "files in memory": 1, "the kernel": 2}}
+	if !reflect.DeepEqual(left, want) {
+		t.Errorf("%+v, want %+v", left, want)
+	}
+}
+
+func TestEnded(t *testing.T) {
+	process := func(pid int, exited bool) *guest.Process {
+		return &guest.Process{PID: pid, KernelPID: pid, Name: "p", Exited: exited}
+	}
+	stays, ends, waits, old := process(1, false), process(2, false), process(3, false), process(4, true)
+	d := between([]*guest.Process{stays, ends, waits, old, {KernelPID: 9, Kernel: true}}, []*guest.Process{stays, process(3, true)})
+	d.Left = map[string]*Left{ends.Key(): {Had: 5}}
+	got := map[int]string{}
+	for _, r := range Summarize(d, nil).Rows {
+		got[r.PID] = r.Status
+		if (r.Left != nil) != (r.PID == 2) {
+			t.Errorf("%+v", r)
+		}
+	}
+	if !maps.Equal(got, map[int]string{2: "ended", 3: "ended"}) {
+		t.Error(got)
+	}
+}
+
+func TestSurely(t *testing.T) {
+	bad, other := fmt.Errorf("a layer: %w", pool.ErrCorrupt), errors.New("no such point")
+	for name, x := range map[string]struct {
+		from   Source
+		errs   []error
+		whole  []bool
+		result error
+	}{
+		"nothing wrong":        {Worker{}, []error{nil}, []bool{false}, nil},
+		"old, and good now":    {Worker{}, []error{bad, nil}, []bool{false, true}, nil},
+		"damaged for certain":  {Worker{}, []error{bad, bad}, []bool{false, true}, bad},
+		"another error":        {Worker{}, []error{other}, []bool{false}, other},
+		"damaged evidence":     {nil, []error{bad}, []bool{false}, bad},
+		"read whole at first":  {Worker{whole: true}, []error{bad}, []bool{true}, bad},
+		"another error, again": {Worker{}, []error{bad, other}, []bool{false, true}, other},
+	} {
+		var whole []bool
+		_, err := Surely(x.from, func(from Source) (int, error) {
+			w, _ := from.(Worker)
+			whole = append(whole, w.whole)
+			return 0, x.errs[len(whole)-1]
+		})
+		if err != x.result || !slices.Equal(whole, x.whole) {
+			t.Errorf("%s: %v, tries %v", name, err, whole)
+		}
 	}
 }

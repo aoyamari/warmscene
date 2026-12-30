@@ -9,7 +9,8 @@ curl -sSfL https://codeload.github.com/boxd-sh/virtax/tar.gz/refs/tags/v0.1.24 |
 mkdir -p "$work/cluster/examples"
 cp "$here/order.rs" "$work/cluster/examples/order.rs"
 cd "$work"
-export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$work=virtax --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo -C strip=symbols"
+rust=$(rustc --print sysroot)
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$work=virtax --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$rust=rust -C strip=symbols"
 cargo build --release --locked -p virtax-cluster --example order
 cp target/release/examples/order "$out"
 echo "$work can be deleted"

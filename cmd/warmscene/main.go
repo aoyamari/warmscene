@@ -161,11 +161,11 @@ of its address space, and the page of physical memory, in hexadecimal.`)
 	if err != nil {
 		return err
 	}
-	k, done, err := scene.Kernel(source, point)
+	k, store, err := scene.Kernel(source, point)
 	if err != nil {
 		return err
 	}
-	defer done()
+	defer store.Close()
 	w := bufio.NewWriter(os.Stdout)
 	k.EachMapping(func(p *guest.Process, address, page uint64) {
 		fmt.Fprintf(w, "%d %x %x", p.PID, address/4096, page)

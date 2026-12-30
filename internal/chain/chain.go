@@ -38,6 +38,7 @@ type Region struct {
 // Disk is a block of the point.
 type Disk struct {
 	Name   string   `json:"name"`
+	ID     string   `json:"id,omitempty"` // the record's name for it
 	Size   uint64   `json:"size"`
 	Layers []string `json:"layers"`
 }
@@ -49,9 +50,17 @@ type Point struct {
 	CPUs   int      `json:"cpus"`
 	Memory []Region `json:"memory"`
 	Disks  []Disk   `json:"disks"`
+	Places []int64  `json:"places,omitempty"` // of the segments of its layers and of its state, in the pool
 }
 
-// copies is held while copies of a record are on this computer.
+func (p *Point) check(id string) error {
+	if p == nil || p.ID != id || !p.Ready || len(p.Memory) == 0 {
+		return fmt.Errorf("point %s is not ready", id)
+	}
+	return nil
+}
+
+// copies is held while a copy of a record is on this computer.
 var copies sync.RWMutex
 
 // Settle waits until every copy of a record is removed, and lets no new one be made. It is for a program that is about
@@ -61,9 +70,21 @@ func Settle() { copies.Lock() }
 // ErrOrder means the chains of the points don't stand on one another, so there is no order to give.
 var ErrOrder = errors.New("the points' layers are not one chain")
 
-// Read gives the chains of points from a worker's record (/var/lib/virtax/worker). The record is copied first and
-// never opened in place. If the context ends, the copies are removed before Read gives up.
+// Read gives the chains of points from a worker's record (/var/lib/virtax/worker). It uses what an earlier call read if
+// the record has not changed about these points since.
 func Read(ctx context.Context, record string, ids []string) (map[string]*Point, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if points := recall(record, ids); points != nil {
+		return points, nil
+	}
+	return ReadWhole(ctx, record, ids)
+}
+
+// ReadWhole reads the whole record. The record is copied first and never opened in place. If the context ends, the copy
+// is removed before ReadWhole gives up.
+func ReadWhole(ctx context.Context, record string, ids []string) (map[string]*Point, error) {
 	copies.RLock()
 	defer copies.RUnlock()
 	if err := ctx.Err(); err != nil {
@@ -74,6 +95,10 @@ func Read(ctx context.Context, record string, ids []string) (map[string]*Point, 
 		return nil, err
 	}
 	defer tool.Close()
+	// Looked at before the copy is made, so that a store or a journal that is new since can only make the answer look
+	// older than it is.
+	store, _ := inode(filepath.Join(record, rowsStore))
+	names, _ := journals(filepath.Join(record, rowsStore))
 	files, err := load(record)
 	if err != nil {
 		return nil, fmt.Errorf("copying the cluster's record: %w", err)
@@ -87,29 +112,19 @@ func Read(ctx context.Context, record string, ids []string) (map[string]*Point, 
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-
-	var (
-		wait sync.WaitGroup
-		lock sync.Mutex
-		out  = map[string]*Point{}
-		errs []error
-		slot = make(chan struct{}, 4)
-	)
-	for i, id := range ids {
-		wait.Go(func() {
-			slot <- struct{}{}
-			defer func() { <-slot }()
-			point, err := one(ctx, tool, files, filepath.Join(dir, fmt.Sprint(i)), id)
-			lock.Lock()
-			defer lock.Unlock()
-			out[id], errs = point, append(errs, err)
-		})
-	}
-	wait.Wait()
-	if err := errors.Join(errs...); err != nil {
+	points, err := ask(ctx, tool, files, dir, ids)
+	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	if len(names) > 0 {
+		last := names[len(names)-1]
+		for _, x := range files {
+			if x.name == filepath.Join(rowsStore, filepath.Base(last.path)) {
+				keep(record, store, last, x.data, points)
+			}
+		}
+	}
+	return points, nil
 }
 
 // file is one file of the record.
@@ -189,7 +204,8 @@ func loadOnce(record string) ([]*file, error) {
 	return out, errors.Join(errs...)
 }
 
-func one(ctx context.Context, tool *os.File, files []*file, dir, id string) (*Point, error) {
+// ask writes the copy and lets the reader say what each point is made of.
+func ask(ctx context.Context, tool *os.File, files []*file, dir string, ids []string) (map[string]*Point, error) {
 	for _, x := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -202,8 +218,7 @@ func one(ctx context.Context, tool *os.File, files []*file, dir, id string) (*Po
 			return nil, err
 		}
 	}
-	defer os.RemoveAll(dir)
-	cmd := exec.CommandContext(ctx, "/proc/self/fd/3", dir, id)
+	cmd := exec.CommandContext(ctx, "/proc/self/fd/3", append([]string{dir}, ids...)...)
 	cmd.ExtraFiles = []*os.File{tool}
 	cmd.Env = []string{}
 	var said bytes.Buffer
@@ -217,16 +232,21 @@ func one(ctx context.Context, tool *os.File, files []*file, dir, id string) (*Po
 		if !strings.Contains(why, "the record has no") {
 			why += "\nThis build of Warmscene reads the record of virtax 0.1.24. If the worker runs another version, that is the reason."
 		}
-		return nil, fmt.Errorf("the cluster's record does not give point %s: %s", id, why)
+		return nil, fmt.Errorf("the cluster's record does not give what was asked: %s", why)
 	}
-	var p Point
-	if err := json.Unmarshal(answer, &p); err != nil {
-		return nil, err
+	out := map[string]*Point{}
+	lines := json.NewDecoder(bytes.NewReader(answer))
+	for _, id := range ids {
+		var p Point
+		if err := lines.Decode(&p); err != nil {
+			return nil, err
+		}
+		if err := p.check(id); err != nil {
+			return nil, err
+		}
+		out[id] = &p
 	}
-	if p.ID != id || !p.Ready || len(p.Memory) == 0 {
-		return nil, fmt.Errorf("point %s is not ready", id)
-	}
-	return &p, nil
+	return out, nil
 }
 
 func memfd(b []byte) (*os.File, error) {

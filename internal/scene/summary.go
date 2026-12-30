@@ -27,6 +27,7 @@ type Row struct {
 	Sockets    []string       `json:"sockets,omitempty"`    // that it did not have before
 
 	Before map[string]int `json:"before,omitempty"` // of pages nobody has now: who had them at the older point
+	Left   *Left          `json:"left,omitempty"`   // of a process that ended
 
 	Paths      []string `json:"paths,omitempty"`
 	Disk       string   `json:"disk,omitempty"`
@@ -381,12 +382,11 @@ func (s *summary) processes() {
 	if s.A.Kernel == nil || s.B.Kernel == nil {
 		return
 	}
-	before, after := map[string]*guest.Process{}, map[string]*guest.Process{}
+	before := map[string]*guest.Process{}
 	for _, p := range s.A.Kernel.Processes {
 		before[p.Key()] = p
 	}
 	for _, p := range s.B.Kernel.Processes {
-		after[p.Key()] = p
 		if p.Kernel {
 			continue
 		}
@@ -412,10 +412,9 @@ func (s *summary) processes() {
 			r.Status = "new"
 		}
 	}
-	for key, p := range before {
-		if after[key] == nil && !p.Kernel {
-			s.processRow(p).Status = "ended"
-		}
+	for key, p := range s.ended() {
+		r := s.processRow(p)
+		r.Status, r.Left = "ended", s.Left[key]
 	}
 }
 
