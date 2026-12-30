@@ -16,6 +16,11 @@ the questions an investigator asks first:
 
 Nothing is installed in the machine, nothing runs in it, and nothing is booted to compare two points.
 
+![A map of 512 MiB of memory. A program that calls itself a kernel thread has ended, and nearly all of its pages still lie there with every byte as it was.](docs/left.png)
+
+*The memory of a small web shop, one dot a page, some twenty seconds after an intruder took every trace away and left.
+What is red was the intruder's, and is still there.*
+
 Warmscene is an investigation tool. It is **not a backup**: see [Neighbours](#neighbours).
 
 ## Try it
@@ -29,6 +34,7 @@ CGO_ENABLED=0 go build -trimpath -o warmscene ./cmd/warmscene     # Go 1.27, no 
 sudo -E ./warmscene seal --points 3 --every 30s web evidence      # capture three moments, keep the evidence
 sudo ./warmscene diff --in evidence P0 P1                         # what changed from the first to the second
 sudo -E ./warmscene open --in evidence P1                         # a shell in the machine as it was then
+sudo ./warmscene report evidence report.html                      # a map of it all, for any browser, offline
 ./warmscene verify evidence SEAL                                  # on any computer; SEAL is what seal printed
 ```
 
@@ -36,7 +42,66 @@ sudo -E ./warmscene open --in evidence P1                         # a shell in t
 
 With `--quiet A,B`, two points between which nothing special happened, `diff` moves what always changes in this machine
 below a line marked *background*. It never leaves anything out: every page and block that changed is counted in exactly
-one row.
+one row. `report` takes `--quiet` too.
+
+## An incident, from start to end
+
+This one is staged, and you can stage it yourself: `sudo -E python3 demo/rehearse.py FOLDER` takes about four minutes,
+and `--remove` cleans up. A small shop takes orders in a machine of 512 MiB. Two points of it were captured as a matter
+of routine. Then someone comes in through a hole in the shop, and payouts go to another account. The shop's owner runs
+one command, and between the two moments it captures, the intruder cleans up and leaves:
+
+```sh
+sudo -E ./warmscene seal --with ROUTINE1,ROUTINE2 --points 2 --why "Customers see a strange payout account" shop evidence
+```
+
+**Whoever logs in now finds nothing.** No process, no port, no file, no line in the log, and the right account.
+
+**What came**, by `diff --in evidence --quiet P0,P1 P1 P2`. Eleven lines about Python's own files are left out here:
+
+```
+9872 pages of memory and 1290 blocks of disk changed
+process  new        5192 pages      0 blocks  kworker/u4:3/4270  [kworker/u4:3]
+                                            runs /usr/local/bin/python3.13
+                                            socket ipv4 stream 127.0.0.1:4444, listening
+file     new         318 pages      0 blocks  /dev/shm/.X2 (deleted)  [only in memory]  open in kworker/u4:3/4270
+file     new          97 pages     97 blocks  /srv/shop/static/.thumbs.tar.gz
+file     changed       1 pages      1 blocks  /srv/shop/config.json
+file     changed       0 pages      1 blocks  /srv/shop/static/
+-- background --
+process  running     455 pages      0 blocks  python3/2  python3 /app/shop.py
+...
+```
+
+In `ps` it passes for a thread of the kernel. It is a Python program, it listens on the loopback, it has a file open
+that no listing of files shows, and it has put something next to the shop's pictures.
+
+**What was left when it had gone**, by `diff --in evidence --quiet P0,P1 P2 P3`:
+
+```
+process  ended         0 pages      0 blocks  kworker/u4:3/4270  [kworker/u4:3]
+                                            had 5197 pages of its own, 20.3 MiB
+                                              4968 are in no use and still hold its bytes
+                                               229 are in no use and were overwritten
+file     removed       0 pages      0 blocks  /srv/shop/static/.thumbs.tar.gz
+file     changed      60 pages     52 blocks  /srv/shop/access.log
+file     changed       1 pages      0 blocks  /srv/shop/config.json
+...
+```
+
+**And back to the moment when it was there**: `open --in evidence P2` runs the machine from that point, in a network
+with no way out. The program answers on its loopback port, with a session key that was never anywhere but in its memory:
+
+```
+$ ss -lntp
+LISTEN 0      0          127.0.0.1:4444      0.0.0.0:*    users:(("kworker/u4:3",pid=4270,fd=4))
+$ python3 -c "import socket; s = socket.create_connection(('127.0.0.1', 4444)); ..."
+{"session": "b4ed…", "customers": 20000, "payouts": "acct_7731_west"}
+```
+
+![The same map while the intruder was there, and the list of what it changed.](docs/came.png)
+
+Meanwhile the shop went on selling. [What was measured](#what-was-measured) says how much it noticed.
 
 ## How it works
 
@@ -61,6 +126,10 @@ whole record again. It is used only while the record's journal has named neither
 
 The sealed folder is described in [FORMAT.md](FORMAT.md). The checker in `internal/verify` was written from that page
 and shares no code with the program that writes the folder; a test keeps it so.
+
+The drawing is one file with no address in it, and a policy that lets a browser load nothing else. Its names come from a
+machine an intruder may have had, so they are only ever text, there and in the terminal. A program that hides terminal
+codes in its name, to erase its own line, gets that name printed in quotes with the codes spelled out.
 
 ## What was measured
 
@@ -88,6 +157,18 @@ was not checked before these. The copy ran at 61 to 84 MiB/s, and takes longer o
 | The machine stands still at the first capture | 189 to 228 ms | 409 to 445 ms |
 | and at each later one | 59 to 93 ms | 68 to 95 ms |
 | Size of the evidence | 0.6 GiB | 1.4 GiB |
+
+**The staged incident**, two runs on 30 December. The intruder told the test its number, its session key and the hash of
+every page of the list it stole. Warmscene was told nothing. What it had to find was written down before the runs, and
+it found all of it in both. The disk read 80 to 154 MiB/s around the comparisons.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Two routine points and two new ones, 30 s apart, sealed after | 42.0 s | 42.3 s |
+| Orders placed during the run, and failed | 7,942, none | 7,905, none |
+| The longest an order waited at the two captures, against 3 ms as a rule | 147 and 149 ms | 137 and 140 ms |
+| Pages of the stolen list still in memory after the intruder had left | 316 of 316 | 316 of 316 |
+| Lines above the background when it came, and when it left | 16 and 7 | 18 and 7 |
 
 **Whether the names are right**, against sources that share no code with Warmscene. The fifth row is of seven runs on a
 machine of 512 MiB. The others are of one full run on machines of 512 MiB to 4 GiB, one of them grown while it ran:
@@ -124,6 +205,9 @@ did not pass.
 - The names come from the guest's kernel. Root inside the machine can lie to it. `verify` checks the bytes and the list
   of changes; it cannot check that a process told the truth about its name.
 - Processes that began and ended between two points leave only pages nobody has any more. They are counted, not named.
+- `--quiet` compares amounts, not meaning. A file that is made anew is always above the line, and so is a program with a
+  connection it did not have before, be it only a customer's. And an intruder who does little, inside a program that is
+  always busy, may stay below it.
 - virtax's pool keeps checksums of memory, but none of the data of a disk. If the pool file was damaged there before
   the sealing, Warmscene cannot notice.
 - If the machine is busy while a point is captured, a small share of pages is caught in between: the page and the
@@ -165,13 +249,13 @@ Other entries come close, and some do more than Warmscene in their own direction
 ## What is new here
 
 All of it was written for the virtax holiday hackathon, from 29 December 2026 on: the reader of the pool, of ext4 and of
-the guest's kernel, the evidence format, and the checker. Nothing in virtax is patched, replaced or restarted. One part
-is virtax's own: the program that replays the cluster's record is built from virtax's source, with a small `main` of
-ours (`internal/chain/reader`).
+the guest's kernel, the evidence format, the checker, and the drawing. Nothing in virtax is patched, replaced or
+restarted. One part is virtax's own: the program that replays the cluster's record is built from virtax's source, with a
+small `main` of ours (`internal/chain/reader`).
 
 ## Licence
 
-Two licences, and a program built from this repository falls under both:
+Two licences for the code, and a program built from this repository falls under both:
 
 - **Warmscene's own code is under the MIT licence.**
 - **`internal/chain/reader` links a part of the virtax core, which is under the PolyForm Noncommercial License 1.0.0**
@@ -179,6 +263,9 @@ Two licences, and a program built from this repository falls under both:
   the MIT part allows.
 
 Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
+
+The drawing carries the typeface B612, made for the displays of cockpits, under the
+[SIL Open Font License](internal/report/fonts/OFL.txt).
 
 The texts are in [LICENSE](LICENSE) and [`internal/chain/reader/licenses`](internal/chain/reader/licenses), with the
 licences of all other code in that program.
