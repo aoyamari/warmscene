@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -111,6 +112,28 @@ func (x *made) remove(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// lost looks for something that is there although making it failed: the cluster can do its part and the answer not arrive.
+// What it finds is removed with the rest. It gives back why the making failed.
+func (x *made) lost(kind, name string, why error) error {
+	ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	var all map[string]json.RawMessage
+	var things []struct{ ID, Name string }
+	err := vx.Run(ctx, &all, kind, "list")
+	if err == nil {
+		err = json.Unmarshal(all[kind+"s"], &things)
+	}
+	if err != nil {
+		return errors.Join(why, fmt.Errorf("a %s named %s may be left behind: %w", kind, name, err))
+	}
+	for _, t := range things {
+		if t.Name == name {
+			x.add(kind, t.ID)
+		}
+	}
+	return why
+}
+
 // copy makes a machine that carries on from a point. It gives the machine only after the cluster has confirmed that
 // every net of it is in the new network and lets nothing out.
 func (x *made) copy(ctx context.Context, p *vx.Point) (*vx.Machine, error) {
@@ -122,7 +145,7 @@ func (x *made) copy(ctx context.Context, p *vx.Point) (*vx.Machine, error) {
 		ID string `json:"id"`
 	}
 	if err := vx.Run(ctx, &network, "network", "create", "--name", name); err != nil {
-		return nil, err
+		return nil, x.lost("network", name, err)
 	}
 	x.add("network", network.ID)
 
@@ -132,7 +155,7 @@ func (x *made) copy(ctx context.Context, p *vx.Point) (*vx.Machine, error) {
 			ID string `json:"id"`
 		}
 		if err := vx.Run(ctx, &disk, "disk", "copy", d.Disk, "--name", name+"-"+d.Name); err != nil {
-			return nil, err
+			return nil, x.lost("disk", name+"-"+d.Name, err)
 		}
 		x.add("disk", disk.ID)
 		if err := vx.Run(ctx, nil, "disk", "wait", disk.ID); err != nil {
@@ -162,21 +185,7 @@ func (x *made) copy(ctx context.Context, p *vx.Point) (*vx.Machine, error) {
 	}
 	var m vx.Machine
 	if err := vx.Run(ctx, &m, args...); err != nil {
-		// It may be there even so, if only the wait for it failed.
-		var all struct {
-			Machines []vx.Machine `json:"machines"`
-		}
-		after, stop := context.WithTimeout(context.Background(), 30*time.Second)
-		defer stop()
-		if missing := vx.Run(after, &all, "machine", "list"); missing != nil {
-			err = errors.Join(err, fmt.Errorf("a machine named %s may be left behind: %w", name, missing))
-		}
-		for _, other := range all.Machines {
-			if other.Name == name {
-				x.add("machine", other.ID)
-			}
-		}
-		return nil, err
+		return nil, x.lost("machine", name, err)
 	}
 	x.add("machine", m.ID)
 	if err := vx.Run(ctx, &m, "machine", "get", m.ID); err != nil {
