@@ -1,4 +1,5 @@
 /bin/
+/warmscene
 /dist/
 *.img
 *.pem

