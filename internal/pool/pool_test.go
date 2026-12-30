@@ -288,6 +288,18 @@ func TestRefuses(t *testing.T) {
 			}
 		})
 	}
+	short := pooltest.New(t)
+	header := make([]byte, PageSize)
+	at := short.Memory("x", full(0, 1)) - 2*PageSize
+	if _, err := short.File.ReadAt(header, at); err != nil {
+		t.Fatal(err)
+	}
+	le.PutUint64(header[40:], room) // as if the segment with the data were missing
+	short.Write(pooltest.Seal(header, "VXMM"), at)
+	if _, err := open(t, short).Memory(0, 16*PageSize, []string{"x"}); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("a layer without its last segment: %v", err)
+	}
+
 	m := pooltest.New(t)
 	m.Memory("x", full(0, 1), full(20, 2))
 	if err := read(m); !errors.Is(err, ErrCorrupt) {

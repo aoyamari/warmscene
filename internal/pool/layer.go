@@ -71,8 +71,11 @@ func (p *Pool) memoryLayer(name string) (*memoryLayer, error) {
 		return nil, err
 	}
 	runs, size, piece, data := le.Uint64(header[16:]), le.Uint64(header[24:]), le.Uint64(header[32:]), le.Uint64(header[40:])
-	if !sealed(header, "VXMM") || piece != pieceSize || size > uint64(len(places))*room || runs > size/PageSize {
+	if !sealed(header, "VXMM") || piece != pieceSize || runs > size/PageSize {
 		return nil, corrupt("memory layer %s has an index of another kind", name)
+	}
+	if all := uint64(len(places)) * room; size > all || data > all-size {
+		return nil, corrupt("memory layer %s has more data than segments", name)
 	}
 	pieces := (size + pieceSize - 1) / pieceSize
 	body, err := p.stream(places, PageSize, int(runs*16+pieces*4))
