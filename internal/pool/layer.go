@@ -175,16 +175,16 @@ func (l *diskLayer) piece(place uint64) (uint64, int) {
 
 func (l *diskLayer) physical(number uint64) int64 {
 	at := number * pieceSize
-	if at/segmentSize >= uint64(len(l.log)) {
-		return -1
+	if at/segmentSize >= uint64(len(l.log)) || l.log[at/segmentSize] == gone {
+		return gone
 	}
 	return l.log[at/segmentSize] + int64(at%segmentSize)
 }
 
 func (l *diskLayer) load(number uint64, from, to int) (int, []byte, error) {
 	at := l.physical(number)
-	if at < 0 {
-		return 0, nil, corrupt("a disk layer's map points past its log")
+	if at == gone {
+		return 0, nil, corrupt("a disk layer's map points at a segment that is not in the pool")
 	}
 	data := make([]byte, to-from)
 	_, err := l.pool.file.ReadAt(data, at+int64(from))

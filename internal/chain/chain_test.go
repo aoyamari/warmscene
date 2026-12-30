@@ -1,7 +1,11 @@
 package chain
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -58,7 +62,46 @@ func TestOrderRefuses(t *testing.T) {
 }
 
 func TestReadRefusesAnEmptyRecord(t *testing.T) {
-	if _, err := Read(t.TempDir(), []string{"point"}); err == nil {
+	if _, err := Read(t.Context(), t.TempDir(), []string{"point"}); err == nil {
 		t.Error("read a point from nothing")
+	}
+}
+
+func TestLoad(t *testing.T) {
+	record := t.TempDir()
+	want := map[string][]byte{"log/0": bytes.Repeat([]byte("log"), 1<<20), "log/1": {}, "state.rows/keep/rows": []byte("rows"), "other": []byte("not part of it")}
+	for name, b := range want {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(record, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(record, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := load(record)
+	if err != nil || len(files) != 3 {
+		t.Fatalf("%d files, %v", len(files), err)
+	}
+	for _, x := range files {
+		if !bytes.Equal(x.data, want[x.name]) {
+			t.Errorf("%s has %d other bytes", x.name, len(x.data))
+		}
+	}
+	if _, err := load(t.TempDir()); err == nil {
+		t.Error("loaded a record that is not there")
+	}
+}
+
+func TestReadStopped(t *testing.T) {
+	record := t.TempDir()
+	for _, part := range []string{"log", "state.rows"} {
+		if err := os.Mkdir(filepath.Join(record, part), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if _, err := Read(ctx, record, []string{"point"}); !errors.Is(err, context.Canceled) {
+		t.Error(err)
 	}
 }

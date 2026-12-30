@@ -3,6 +3,7 @@
 package scene
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -15,14 +16,48 @@ import (
 	"github.com/aoyamari/warmscene/internal/pool"
 )
 
-// Source is where a worker keeps what Warmscene reads. Nothing in it is ever written.
-type Source struct {
-	Pool   string // the pool file
-	Record string // the worker's copy of the cluster's record
+// Store has the layers and processor states of points: a worker's pool, or sealed evidence.
+type Store interface {
+	Memory(at, size uint64, layers []string) (*pool.Space, error)
+	Disk(name string, size uint64, layers []string) (*pool.Space, error)
+	State(point string) ([]byte, error)
+	Close() error
 }
 
-// Worker is where virtax-worker 0.1.24 keeps them.
-var Worker = Source{Pool: "/var/lib/virtax/pool.img", Record: "/var/lib/virtax/worker"}
+// Source knows what points are made of, and has the store their layers are in.
+type Source interface {
+	Points(ids []string, timer *Timer) (map[string]*chain.Point, Store, error)
+}
+
+// Worker is a worker's own files. Nothing in them is ever written.
+type Worker struct {
+	Pool   string // the pool file
+	Record string // the worker's copy of the cluster's record
+
+	Context context.Context // ends the reading of the record early; nil never does
+}
+
+// ThisWorker is where virtax-worker 0.1.24 keeps them.
+var ThisWorker = Worker{Pool: "/var/lib/virtax/pool.img", Record: "/var/lib/virtax/worker"}
+
+// Points reads the chains from the cluster's record.
+func (w Worker) Points(ids []string, timer *Timer) (map[string]*chain.Point, Store, error) {
+	ctx := w.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	points, err := chain.Read(ctx, w.Record, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	timer.done("order")
+	p, err := pool.Open(w.Pool)
+	if err != nil {
+		return nil, nil, err
+	}
+	timer.done("pool")
+	return points, p, nil
+}
 
 // Moment is one point, opened.
 type Moment struct {
@@ -64,50 +99,51 @@ func (t *Timer) done(name string) {
 }
 
 // Open opens points, oldest first. It refuses points that are not one chain.
-func Open(from Source, ids []string, timer *Timer) (*pool.Pool, []*Moment, error) {
-	points, err := chain.Read(from.Record, ids)
+func Open(from Source, ids []string, timer *Timer) (Store, []*Moment, error) {
+	points, store, err := from.Points(ids, timer)
 	if err != nil {
 		return nil, nil, err
 	}
+	out, err := moments(store, points)
+	if err != nil {
+		store.Close()
+		return nil, nil, err
+	}
+	timer.done("layers")
+	return store, out, nil
+}
+
+func moments(store Store, points map[string]*chain.Point) ([]*Moment, error) {
 	order, err := chain.Order(points)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	timer.done("order")
-	p, err := pool.Open(from.Pool)
-	if err != nil {
-		return nil, nil, err
-	}
-	timer.done("pool")
 	var out []*Moment
 	for _, id := range order {
 		m := &Moment{ID: id, Point: points[id]}
 		for _, r := range m.Point.Memory {
-			s, err := p.Memory(r.At, r.Size, r.Layers)
+			s, err := store.Memory(r.At, r.Size, r.Layers)
 			if err != nil {
-				p.Close()
-				return nil, nil, err
+				return nil, err
 			}
 			m.Memory = append(m.Memory, s)
 		}
 		for _, d := range m.Point.Disks {
-			s, err := p.Disk(d.Name, d.Size, d.Layers)
+			s, err := store.Disk(d.Name, d.Size, d.Layers)
 			if err != nil {
-				p.Close()
-				return nil, nil, err
+				return nil, err
 			}
 			m.Disks = append(m.Disks, &Disk{Space: s})
 		}
 		out = append(out, m)
 	}
-	timer.done("layers")
-	return p, out, nil
+	return out, nil
 }
 
 // Explain reads the guest's kernel and filesystems. What cannot be read is left unnamed, with the reason: a kernel or
 // a filesystem that is not known is no error, and is never guessed at. Damaged data is an error.
-func (m *Moment) Explain(p *pool.Pool) error {
-	state, err := p.State(m.ID)
+func (m *Moment) Explain(from Store) error {
+	state, err := from.State(m.ID)
 	if err != nil {
 		return err
 	}
@@ -178,18 +214,18 @@ type Diff struct {
 // Compare says what changed between two points, and what each change was.
 func Compare(from Source, a, b string) (*Diff, error) {
 	timer := newTimer()
-	p, moments, err := Open(from, []string{a, b}, timer)
+	store, moments, err := Open(from, []string{a, b}, timer)
 	if err != nil {
 		return nil, err
 	}
-	defer p.Close()
+	defer store.Close()
 	if moments[0].ID != a {
 		return nil, fmt.Errorf("%s was captured after %s: give the older point first", a, b)
 	}
-	return compare(p, moments[0], moments[1], timer)
+	return compare(store, moments[0], moments[1], timer)
 }
 
-func compare(p *pool.Pool, a, b *Moment, timer *Timer) (*Diff, error) {
+func compare(store Store, a, b *Moment, timer *Timer) (*Diff, error) {
 	d := &Diff{A: a, B: b}
 	var pages []pool.Change
 	for i := range a.Memory {
@@ -218,7 +254,7 @@ func compare(p *pool.Pool, a, b *Moment, timer *Timer) (*Diff, error) {
 
 	failed := make(chan error, 2)
 	for _, m := range []*Moment{a, b} {
-		go func() { failed <- m.Explain(p) }()
+		go func() { failed <- m.Explain(store) }()
 	}
 	if err := errors.Join(<-failed, <-failed); err != nil {
 		return nil, err
@@ -284,18 +320,18 @@ func at(mount, path string) string { return filepath.Join("/", mount, path) }
 
 // Kernel opens the guest kernel of one point.
 func Kernel(from Source, id string) (*guest.Kernel, func(), error) {
-	p, moments, err := Open(from, []string{id}, newTimer())
+	store, moments, err := Open(from, []string{id}, newTimer())
 	if err != nil {
 		return nil, nil, err
 	}
 	m := moments[0]
-	if err := m.Explain(p); err != nil {
-		p.Close()
+	if err := m.Explain(store); err != nil {
+		store.Close()
 		return nil, nil, err
 	}
 	if m.Kernel == nil {
-		p.Close()
+		store.Close()
 		return nil, nil, errors.New(m.KernelReason)
 	}
-	return m.Kernel, func() { p.Close() }, nil
+	return m.Kernel, func() { store.Close() }, nil
 }

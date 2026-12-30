@@ -3,197 +3,176 @@ package main
 
 import (
 	"bufio"
-	"encoding/hex"
-	"encoding/json"
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 
+	"github.com/aoyamari/warmscene/internal/chain"
+	"github.com/aoyamari/warmscene/internal/evidence"
 	"github.com/aoyamari/warmscene/internal/guest"
 	"github.com/aoyamari/warmscene/internal/scene"
+	"github.com/aoyamari/warmscene/internal/verify"
 )
 
+const usage = `warmscene shows what an incident changed in a virtax machine, and lets you stand in any moment of it.
+
+  warmscene seal MACHINE FOLDER     capture a few points and seal them as evidence
+  warmscene diff A B                what changed between two points: which processes, which files
+  warmscene open POINT [-- COMMAND] run the machine again from a point, alone, with no way out
+  warmscene verify FOLDER SEAL      check evidence, on any computer
+  warmscene maps POINT              list every page of every process
+
+Each command says more with --help. seal, maps, and diff without --in read the worker's own files, so they run as root
+on the worker. seal and open use vx.
+`
+
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, stop := context.WithCancel(context.Background())
+	scene.ThisWorker.Context = ctx
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-signals
+		stop()
+		// seal and open undo what they began. The others only read, but for a copy of the cluster's record.
+		if len(os.Args) > 1 && os.Args[1] != "seal" && os.Args[1] != "open" {
+			chain.Settle()
+			os.Exit(130)
+		}
+	}()
+	err := run(ctx, os.Args[1:])
+	var ended *exec.ExitError
+	switch {
+	case err != nil && ctx.Err() != nil: // stopped by a signal
+		if !errors.Is(err, context.Canceled) && !errors.As(err, &ended) {
+			fmt.Fprintln(os.Stderr, "warmscene:", err)
+		}
+		os.Exit(130)
+	case errors.As(err, &ended): // the command in an opened machine ended with a code of its own
+		os.Exit(max(ended.ExitCode(), 1))
+	case errors.Is(err, errRejected):
+		os.Exit(1)
+	case err != nil:
 		fmt.Fprintln(os.Stderr, "warmscene:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("give a command: diff, maps")
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 	switch args[0] {
+	case "seal":
+		return seal(ctx, args[1:])
 	case "diff":
 		return diff(args[1:])
+	case "open":
+		return open(ctx, args[1:])
+	case "verify":
+		return check(args[1:])
 	case "maps":
-		return maps(args[1:])
+		return listMaps(args[1:])
+	case "help", "--help", "-h":
+		fmt.Print(usage)
+		return nil
 	}
-	return fmt.Errorf("no command %q", args[0])
+	return fmt.Errorf("there is no command %q: warmscene help lists them", args[0])
 }
 
-func diff(args []string) error {
-	set := flag.NewFlagSet("diff", flag.ExitOnError)
-	quiet := set.String("quiet", "", "two points, A,B, between which nothing was done: what changed there is background")
-	full := set.String("json", "", "write every change to this file")
+// flags makes the flags of one command. It takes n arguments, or any number if n is negative.
+func flags(name, line, more string) *flag.FlagSet {
+	set := flag.NewFlagSet(name, flag.ExitOnError)
+	set.Usage = func() {
+		fmt.Fprintf(set.Output(), "usage: warmscene %s %s\n\n%s\n", name, line, strings.TrimSpace(more))
+		some := false
+		set.VisitAll(func(*flag.Flag) { some = true })
+		if some {
+			fmt.Fprintln(set.Output())
+			set.PrintDefaults()
+		}
+	}
+	return set
+}
+
+func parse(set *flag.FlagSet, args []string, n int) {
 	set.Parse(args)
-	if set.NArg() != 2 {
-		return fmt.Errorf("usage: warmscene diff [--quiet A,B] [--json FILE] A B")
+	if set.NArg() != n {
+		set.Usage()
+		os.Exit(2)
 	}
-	var baseline scene.Quiet
-	if *quiet != "" {
-		a, b, _ := strings.Cut(*quiet, ",")
-		d, err := scene.Compare(scene.Worker, a, b)
-		if err != nil {
-			return err
-		}
-		baseline = scene.QuietOf(d)
+}
+
+// from gives the source of points: the worker, or sealed evidence if a folder was named. Points of evidence go by
+// their labels too.
+func from(folder string, points ...*string) (scene.Source, error) {
+	if folder == "" {
+		return scene.ThisWorker, nil
 	}
-	d, err := scene.Compare(scene.Worker, set.Arg(0), set.Arg(1))
+	d, err := evidence.Open(folder)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	s := scene.Summarize(d, baseline)
-	if *full != "" {
-		if err := write(*full, d, s); err != nil {
-			return err
+	for _, p := range points {
+		if *p, err = d.Find(*p); err != nil {
+			return nil, err
 		}
 	}
-	print(d, s)
+	return d, nil
+}
+
+var errRejected = errors.New("rejected")
+
+func check(args []string) error {
+	set := flags("verify", "FOLDER SEAL", `
+Checks that a folder is the evidence that was sealed: the manifest is the one the seal is of, every file is as it was,
+the layers give the content each point had, and comparing the points gives the same changes again. SEAL is what
+"warmscene seal" printed. Keep it away from the folder: whoever can write both can replace both.`)
+	parse(set, args, 2)
+	r := verify.Folder(set.Arg(0), set.Arg(1))
+	if !r.Accepted() {
+		fmt.Println("REJECTED")
+		for _, p := range r.Problems {
+			fmt.Println(" ", p)
+		}
+		return errRejected
+	}
+	fmt.Printf("ACCEPTED: %d points in %d files, %.0f MiB\n", r.Points, r.Files, float64(r.Bytes)/(1<<20))
+	fmt.Printf("  found again: %d changed pages of memory and %d changed blocks of disk\n", r.Pages, r.Blocks)
 	return nil
 }
 
-func print(d *scene.Diff, s *scene.Summary) {
-	fmt.Printf("%d pages of memory and %d blocks of disk changed\n", s.Pages, s.Blocks)
-	for _, m := range []*scene.Moment{d.A, d.B} {
-		if m.Kernel == nil {
-			fmt.Printf("No page of memory has a name in point %s: %s\n", m.ID, m.KernelReason)
-		}
-		for _, x := range m.Disks {
-			if x.FS == nil {
-				fmt.Printf("No block of disk %s has a name in point %s: %s\n", x.Name, m.ID, x.Reason)
-			}
-		}
-	}
-	background := false
-	for _, r := range s.Rows {
-		if r.Background && !background {
-			background = true
-			fmt.Println("-- background --")
-		}
-		name := r.Name
-		if r.Kind == "process" {
-			name = fmt.Sprintf("%s/%d  %s", r.Name, r.PID, strings.Join(r.Command, " "))
-		}
-		fmt.Printf("%-8s %-8s %6d pages %6d blocks  %s", r.Kind, r.Status, r.Pages, r.Blocks, name)
-		if r.OnlyMemory {
-			fmt.Print("  [only in memory]")
-		}
-		if len(r.Holders) > 0 {
-			fmt.Printf("  open in %s", strings.Join(r.Holders, ", "))
-		}
-		for _, x := range r.Sockets {
-			fmt.Printf("\n%43s socket %s", "", x)
-		}
-		fmt.Println()
-	}
-	for _, x := range d.Stages {
-		fmt.Printf("%s %.2fs  ", x.Name, x.Seconds)
-	}
-	fmt.Println()
-}
-
-type jsonPage struct {
-	At            uint64        `json:"at"`
-	Address       uint64        `json:"address"`
-	Before, After string        `json:",omitempty"`
-	Now           string        `json:"now"`
-	Name          string        `json:"name,omitempty"`
-	Mappings      []jsonMapping `json:"mappings,omitempty"`
-	File          *guest.Cached `json:"file,omitempty"`
-}
-
-type jsonMapping struct {
-	PID     int    `json:"pid"`
-	Name    string `json:"name"`
-	Address uint64 `json:"address"`
-}
-
-type jsonBlock struct {
-	At    uint64      `json:"at"`
-	After string      `json:"after"`
-	Now   []jsonOwner `json:"now"`
-}
-
-type jsonOwner struct {
-	Kind  string   `json:"kind"`
-	Inode uint32   `json:"inode"`
-	Paths []string `json:"paths,omitempty"`
-	Block uint64   `json:"block"`
-}
-
-func write(path string, d *scene.Diff, s *scene.Summary) error {
-	out := struct {
-		A, B    string
-		Stages  []scene.Stage
-		Memory  any
-		Kernels []string // which known kernel each point has
-		Reasons []string // why it has none
-		Pages   []jsonPage
-		Disks   map[string]any
-		Summary *scene.Summary
-	}{A: d.A.ID, B: d.B.ID, Stages: d.Stages, Memory: d.Compared, Summary: s, Disks: map[string]any{}}
-	for _, m := range []*scene.Moment{d.A, d.B} {
-		build := ""
-		if m.Kernel != nil {
-			build = m.Kernel.Build
-		}
-		out.Kernels, out.Reasons = append(out.Kernels, build), append(out.Reasons, m.KernelReason)
-	}
-	for _, p := range d.Pages {
-		x := jsonPage{At: p.At, Address: p.Address, Before: hex.EncodeToString(p.Before[:]), After: hex.EncodeToString(p.After[:]), Now: string(p.Now.Kind), Name: p.Now.Name, File: p.Now.File}
-		for _, m := range p.Now.Mappings {
-			x.Mappings = append(x.Mappings, jsonMapping{m.Process.PID, m.Process.Name, m.Address})
-		}
-		out.Pages = append(out.Pages, x)
-	}
-	for _, dd := range d.Disks {
-		var blocks []jsonBlock
-		for _, b := range dd.Blocks {
-			x := jsonBlock{At: b.At, After: hex.EncodeToString(b.After[:])}
-			for _, o := range b.Now {
-				y := jsonOwner{Kind: o.Kind.String(), Block: o.Block}
-				if o.Inode != nil {
-					y.Inode, y.Paths = o.Inode.Number, o.Inode.Paths
-				}
-				x.Now = append(x.Now, y)
-			}
-			blocks = append(blocks, x)
-		}
-		out.Disks[dd.Name] = map[string]any{"mount": dd.Mount, "reason": dd.Reason, "compared": dd.Compared, "blocks": blocks}
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+func listMaps(args []string) error {
+	set := flags("maps", "[--in FOLDER] [--names] POINT", `
+Lists every page of every process of a point, to hold against /proc/PID/pagemap in the machine: the process, the page
+of its address space, and the page of physical memory, in hexadecimal.`)
+	folder := set.String("in", "", "read the point from sealed evidence in this `folder`")
+	names := set.Bool("names", false, "add the name of the process: two may have the same number, if one is in a container")
+	parse(set, args, 1)
+	point := set.Arg(0)
+	source, err := from(*folder, &point)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return json.NewEncoder(f).Encode(out)
-}
-
-// maps lists every page of every process of a point, to hold against what the machine itself says.
-func maps(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: warmscene maps POINT")
-	}
-	k, done, err := scene.Kernel(scene.Worker, args[0])
+	k, done, err := scene.Kernel(source, point)
 	if err != nil {
 		return err
 	}
 	defer done()
 	w := bufio.NewWriter(os.Stdout)
-	defer w.Flush()
-	k.EachMapping(func(p *guest.Process, address, page uint64) { fmt.Fprintf(w, "%d %x %x\n", p.PID, address/4096, page) })
-	return k.Failed()
+	k.EachMapping(func(p *guest.Process, address, page uint64) {
+		fmt.Fprintf(w, "%d %x %x", p.PID, address/4096, page)
+		if *names {
+			fmt.Fprintf(w, " %s", p.Name)
+		}
+		fmt.Fprintln(w)
+	})
+	return errors.Join(k.Failed(), w.Flush())
 }

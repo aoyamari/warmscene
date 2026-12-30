@@ -6,4 +6,4 @@
 api-key
 .virtax-state/
 cluster.toml
-evidence/
+/evidence/

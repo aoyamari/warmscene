@@ -78,7 +78,8 @@ type Kernel struct {
 	mounts  map[uint64]string     // where a filesystem is mounted, by its superblock
 	spaces  map[uint64]bool       // mount namespaces already read
 	spaceOf map[uint64]*Process   // by its mm
-	own     map[uint32]string     // pages of the kernel's own image and page descriptors
+
+	image, descriptors map[uint32]bool // pages of the kernel's own code and data, and of its array of pages
 }
 
 // Open finds the kernel in a point's memory. It answers ErrUnknown unless the kernel there prints, byte for byte, the
@@ -131,7 +132,8 @@ const maxProcesses = 1 << 15
 
 func (k *Kernel) walk() error {
 	k.vmemmap = k.u64(k.layout.symbol("vmemmap_base") + k.slide)
-	k.tables, k.stacks, k.own = map[uint32]*Process{}, map[uint32]*Process{}, map[uint32]string{}
+	k.tables, k.stacks = map[uint32]*Process{}, map[uint32]*Process{}
+	k.image, k.descriptors = map[uint32]bool{}, map[uint32]bool{}
 	k.pipes, k.holders, k.mounts = map[uint64][]*Process{}, map[uint64][]*Process{}, map[uint64]string{}
 	k.spaces, k.spaceOf = map[uint64]bool{}, map[uint64]*Process{}
 
@@ -180,7 +182,7 @@ func (k *Kernel) walk() error {
 		}
 		return a.number < b.number
 	})
-	k.image()
+	k.itself()
 	return nil
 }
 
@@ -308,11 +310,11 @@ func (k *Kernel) EachMapping(do func(p *Process, address, page uint64)) {
 	}
 }
 
-// image notes the pages of the kernel's own code and data, and of its array of page descriptors.
-func (k *Kernel) image() {
+// itself notes the pages of the kernel's own code and data, and of its array of page descriptors.
+func (k *Kernel) itself() {
 	for at := k.layout.symbol("_text"); at < k.layout.symbol("_end"); at += pageSize {
 		if x, ok := k.physical(at + k.slide); ok {
-			k.own[uint32(x/pageSize)] = "kernel image"
+			k.image[uint32(x/pageSize)] = true
 		}
 	}
 	size := k.layout.of("sizeof_page")
@@ -320,7 +322,7 @@ func (k *Kernel) image() {
 		first, last := k.vmemmap+s.at/pageSize*size, k.vmemmap+(s.at+s.size)/pageSize*size
 		for at := first &^ (pageSize - 1); at < last; at += pageSize {
 			if x, ok := k.physical(at); ok {
-				k.own[uint32(x/pageSize)] = "page descriptors"
+				k.descriptors[uint32(x/pageSize)] = true
 			}
 		}
 	}
@@ -478,6 +480,7 @@ const (
 	KindStack   Kind = "kernel stack" // of a process or of the kernel
 	KindSlab    Kind = "kernel objects"
 	KindPipe    Kind = "pipe"
+	KindLeft    Kind = "process memory, let go" // its process ended or unmapped it, and the kernel has not taken it back
 	KindFree    Kind = "free"
 	KindOwn     Kind = "kernel image"
 	KindBuffer  Kind = "disk buffers" // blocks of a disk read or written past its filesystem's files
@@ -533,6 +536,10 @@ func (k *Kernel) What(number uint64) Page {
 	case page.File != nil:
 		page.Kind = KindFile
 		page.Mappings = k.sharers(page.File, page.Mappings)
+	case k.image[uint32(number)] && k.pointer(head, "page.flags")&(1<<k.layout.of("PG_reserved")) != 0:
+		// Every process has some of these in its address space, such as the clock the kernel keeps for all of them. A
+		// page of the image that is not reserved was only needed to boot, and has been something else since.
+		page.Kind, page.Name = KindOwn, "kernel image"
 	case len(page.Mappings) > 0:
 		page.Kind = KindProcess
 	case k.stacks[uint32(number)] != nil:
@@ -541,10 +548,12 @@ func (k *Kernel) What(number uint64) Page {
 		page.Kind, page.Process = KindTable, k.tables[uint32(number)]
 	case k.pipes[at] != nil:
 		page.Kind, page.Process = KindPipe, k.pipes[at][0]
-	case k.own[uint32(number)] != "":
-		page.Kind, page.Name = KindOwn, k.own[uint32(number)]
+	case k.descriptors[uint32(number)]:
+		page.Kind, page.Name = KindOwn, "page descriptors"
 	case k.u32(k.field(head, "page._refcount")) == 0:
 		page.Kind = KindFree
+	case k.pointer(head, "page.mapping")&3 == 1: // it says it is a process's, and no process has it
+		page.Kind = KindLeft
 	}
 	return page
 }

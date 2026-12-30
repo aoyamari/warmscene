@@ -23,6 +23,22 @@ func between(before, after []*guest.Process, pages ...[]Page) *Diff {
 	return d
 }
 
+func TestGone(t *testing.T) {
+	ran := &guest.Process{PID: 7, Name: "ran", Started: 5}
+	left := []Page{{Now: guest.Page{Kind: guest.KindFree}}, {Now: guest.Page{Kind: guest.KindFree}, Was: guest.Page{Kind: guest.KindProcess, Mappings: []guest.Mapping{{Process: ran}}}}, {Now: guest.Page{Kind: guest.KindLeft}}}
+	d := between([]*guest.Process{ran}, nil, left)
+	s := Summarize(d, nil)
+	if r := find(t, s, "free memory that something wrote and gave back"); r.Pages != 2 || r.Before["ran/7"] != 1 || r.Background {
+		t.Errorf("%+v", r)
+	}
+	if r := find(t, s, "memory a process let go of, not free yet"); r.Pages != 1 || r.Background {
+		t.Errorf("%+v", r)
+	}
+	if r := find(t, Summarize(d, QuietOf(d)), "free memory that something wrote and gave back"); !r.Background {
+		t.Errorf("as much as when nothing happens, and it is news: %+v", r)
+	}
+}
+
 func find(t *testing.T, s *Summary, name string) *Row {
 	t.Helper()
 	for _, r := range s.Rows {

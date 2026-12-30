@@ -4,10 +4,13 @@ package chain
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,17 +51,33 @@ type Point struct {
 	Disks  []Disk   `json:"disks"`
 }
 
+// copies is held while copies of a record are on this computer.
+var copies sync.RWMutex
+
+// Settle waits until every copy of a record is removed, and lets no new one be made. It is for a program that is about
+// to end.
+func Settle() { copies.Lock() }
+
 // ErrOrder means the chains of the points don't stand on one another, so there is no order to give.
 var ErrOrder = errors.New("the points' layers are not one chain")
 
 // Read gives the chains of points from a worker's record (/var/lib/virtax/worker). The record is copied first and
-// never opened in place.
-func Read(record string, ids []string) (map[string]*Point, error) {
+// never opened in place. If the context ends, the copies are removed before Read gives up.
+func Read(ctx context.Context, record string, ids []string) (map[string]*Point, error) {
+	copies.RLock()
+	defer copies.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	tool, err := memfd(reader)
 	if err != nil {
 		return nil, err
 	}
 	defer tool.Close()
+	files, err := load(record)
+	if err != nil {
+		return nil, fmt.Errorf("copying the cluster's record: %w", err)
+	}
 	base := "/dev/shm"
 	if _, err := os.Stat(base); err != nil {
 		base = ""
@@ -80,7 +99,7 @@ func Read(record string, ids []string) (map[string]*Point, error) {
 		wait.Go(func() {
 			slot <- struct{}{}
 			defer func() { <-slot }()
-			point, err := one(tool, record, filepath.Join(dir, fmt.Sprint(i)), id)
+			point, err := one(ctx, tool, files, filepath.Join(dir, fmt.Sprint(i)), id)
 			lock.Lock()
 			defer lock.Unlock()
 			out[id], errs = point, append(errs, err)
@@ -93,21 +112,112 @@ func Read(record string, ids []string) (map[string]*Point, error) {
 	return out, nil
 }
 
-func one(tool *os.File, record, dir, id string) (*Point, error) {
+// file is one file of the record.
+type file struct {
+	name string
+	data []byte
+}
+
+// load reads the record into memory, many pieces at a time: it is the largest thing a comparison waits for. The worker
+// goes on writing it meanwhile and now and then replaces a file, so a file that is gone or has become shorter starts the
+// reading over.
+func load(record string) ([]*file, error) {
+	for try := 0; ; try++ {
+		files, err := loadOnce(record)
+		if (!errors.Is(err, fs.ErrNotExist) && !errors.Is(err, io.EOF)) || try == 5 {
+			return files, err
+		}
+	}
+}
+
+func loadOnce(record string) ([]*file, error) {
+	const piece = 1 << 20
+	var (
+		out  []*file
+		errs []error
+		lock sync.Mutex
+		wait sync.WaitGroup
+		slot = make(chan struct{}, 16)
+	)
 	for _, part := range []string{"log", "state.rows"} {
-		if err := os.CopyFS(filepath.Join(dir, part), os.DirFS(filepath.Join(record, part))); err != nil {
-			return nil, fmt.Errorf("copying the cluster's record: %w", err)
+		err := filepath.WalkDir(filepath.Join(record, part), func(path string, e fs.DirEntry, err error) error {
+			if err != nil || !e.Type().IsRegular() {
+				return err
+			}
+			name, err := filepath.Rel(record, path)
+			if err != nil {
+				return err
+			}
+			info, err := e.Info()
+			if err != nil {
+				return err
+			}
+			x := &file{name, make([]byte, info.Size())}
+			out = append(out, x)
+			wait.Go(func() {
+				f, err := os.Open(path)
+				var inner sync.WaitGroup
+				failed := func(err error) {
+					lock.Lock()
+					errs = append(errs, err)
+					lock.Unlock()
+				}
+				if err != nil {
+					failed(err)
+					return
+				}
+				defer f.Close()
+				for at := 0; at < len(x.data); at += piece {
+					inner.Go(func() {
+						slot <- struct{}{}
+						defer func() { <-slot }()
+						if _, err := f.ReadAt(x.data[at:min(at+piece, len(x.data))], int64(at)); err != nil {
+							failed(err)
+						}
+					})
+				}
+				inner.Wait()
+			})
+			return nil
+		})
+		if err != nil {
+			wait.Wait()
+			return nil, err
+		}
+	}
+	wait.Wait()
+	return out, errors.Join(errs...)
+}
+
+func one(ctx context.Context, tool *os.File, files []*file, dir, id string) (*Point, error) {
+	for _, x := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dir, x.name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(path, x.data, 0o600); err != nil {
+			return nil, err
 		}
 	}
 	defer os.RemoveAll(dir)
-	cmd := exec.Command("/proc/self/fd/3", dir, id)
+	cmd := exec.CommandContext(ctx, "/proc/self/fd/3", dir, id)
 	cmd.ExtraFiles = []*os.File{tool}
 	cmd.Env = []string{}
 	var said bytes.Buffer
 	cmd.Stderr = &said
 	answer, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
-		return nil, fmt.Errorf("the cluster's record does not give point %s: %s", id, strings.TrimSpace(said.String()))
+		why := strings.TrimSpace(said.String())
+		if !strings.Contains(why, "the record has no") {
+			why += "\nThis build of Warmscene reads the record of virtax 0.1.24. If the worker runs another version, that is the reason."
+		}
+		return nil, fmt.Errorf("the cluster's record does not give point %s: %s", id, why)
 	}
 	var p Point
 	if err := json.Unmarshal(answer, &p); err != nil {

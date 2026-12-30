@@ -12,7 +12,7 @@ import (
 
 // Row is one line of the answer: everything that changed for one process, one file, or one part of the kernel.
 type Row struct {
-	Kind   string `json:"kind"` // process, file, kernel
+	Kind   string `json:"kind"` // process, gone, file, kernel
 	Name   string `json:"name"`
 	Status string `json:"status,omitempty"` // new, ended, running; new, removed, changed, renamed, read
 	Pages  int    `json:"pages"`
@@ -25,6 +25,8 @@ type Row struct {
 	Sections   map[string]int `json:"sections,omitempty"`
 	Executable int            `json:"executable,omitempty"` // changed pages that hold code and belong to no file
 	Sockets    []string       `json:"sockets,omitempty"`    // that it did not have before
+
+	Before map[string]int `json:"before,omitempty"` // of pages nobody has now: who had them at the older point
 
 	Paths      []string `json:"paths,omitempty"`
 	Disk       string   `json:"disk,omitempty"`
@@ -99,13 +101,13 @@ func Summarize(d *Diff, quiet Quiet) *Summary {
 		case r.Kind == "process" && r.Status == "running":
 			// A socket that was not there before is news, however little memory it took.
 			r.Background = len(r.Sockets) == 0 && (n == 0 || (quiet != nil && r.Usual > 0 && n <= max(2*r.Usual, r.Usual+8)))
-		case r.Kind == "file" && r.Status == "changed":
+		case r.Kind == "file" && r.Status == "changed", r.Kind == "gone":
 			r.Background = quiet != nil && r.Usual > 0 && n <= max(2*r.Usual, r.Usual+8)
 		}
 		out.Rows = append(out.Rows, r)
 	}
 	rank := func(r *Row) int {
-		order := map[string]int{"process new": 0, "process ended": 1, "file new": 2, "file removed": 3, "file renamed": 4, "process running": 5, "file changed": 6}
+		order := map[string]int{"process new": 0, "process ended": 1, "file new": 2, "file removed": 3, "file renamed": 4, "process running": 5, "file changed": 6, "gone ": 7}
 		n, ok := order[r.Kind+" "+r.Status]
 		if !ok {
 			n = 9
@@ -253,13 +255,18 @@ func (s *summary) page(p Page, f *files) {
 	case now.Kind == guest.KindTable, now.Kind == guest.KindStack, now.Kind == guest.KindPipe:
 		owner = now.Process
 	}
+	switch now.Kind {
+	case guest.KindLeft:
+		s.gone("memory a process let go of, not free yet", p)
+		return
+	case guest.KindFree:
+		s.gone("free memory that something wrote and gave back", p)
+		return
+	}
 	if owner == nil || owner.Kernel || owner.PID == 0 {
 		name := string(now.Kind)
 		if now.Kind == guest.KindOwn {
 			name = now.Name
-		}
-		if now.Kind == guest.KindFree && len(p.Was.Mappings) > 0 {
-			name = "free, and a process had it before"
 		}
 		s.kernelRow(name).Pages++
 		return
@@ -269,6 +276,17 @@ func (s *summary) page(p Page, f *files) {
 	r.Sections[section]++
 	if now.Kind == guest.KindProcess && now.Mappings[0].Execute {
 		r.Executable++
+	}
+}
+
+// gone counts a page that changed and that nobody has any more. A program that came and went between the two points
+// leaves no other trace in memory than such pages.
+func (s *summary) gone(name string, p Page) {
+	r := s.row("gone "+name, func(r *Row) { r.Kind, r.Name, r.Before = "gone", name, map[string]int{} })
+	r.Pages++
+	if len(p.Was.Mappings) > 0 && p.Was.File == nil {
+		was := p.Was.Mappings[0].Process
+		r.Before[fmt.Sprintf("%s/%d", was.Name, was.PID)]++
 	}
 }
 

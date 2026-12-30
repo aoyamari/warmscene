@@ -22,15 +22,15 @@ type Space struct {
 
 // Memory opens a memory region of a point.
 func (p *Pool) Memory(at, size uint64, names []string) (*Space, error) {
-	return p.space(&Space{At: at, Size: size, Layers: names}, func(name string) (layer, error) { return p.memoryLayer(name) })
+	return assemble(&Space{At: at, Size: size, Layers: names}, func(name string) (layer, error) { return p.memoryLayer(name) })
 }
 
 // Disk opens a disk of a point.
 func (p *Pool) Disk(name string, size uint64, names []string) (*Space, error) {
-	return p.space(&Space{Name: name, Size: size, Layers: names}, func(name string) (layer, error) { return p.diskLayer(name) })
+	return assemble(&Space{Name: name, Size: size, Layers: names}, func(name string) (layer, error) { return p.diskLayer(name) })
 }
 
-func (p *Pool) space(s *Space, open func(string) (layer, error)) (*Space, error) {
+func assemble(s *Space, open func(string) (layer, error)) (*Space, error) {
 	s.cache = &cache{pieces: map[pieceKey]*loaded{}}
 	s.layers = make([]layer, len(s.Layers))
 	err := each(len(s.Layers), func(i int) (err error) {
@@ -150,9 +150,9 @@ type Change struct {
 
 // Compared says how much work a comparison was.
 type Compared struct {
-	SharedLayers int    // layers both points stand on, which need no comparison
-	Candidates   int    // pages or blocks some layer above those wrote
-	Read         uint64 // bytes read from the pool
+	SharedLayers int    `json:"sharedLayers"` // layers both points stand on, which need no comparison
+	Candidates   int    `json:"candidates"`   // pages or blocks some layer above those wrote
+	Read         uint64 `json:"read"`         // bytes read from the pool
 }
 
 // Diff gives every page or block whose bytes differ between two points. A page that was written with the bytes it
@@ -167,14 +167,7 @@ func Diff(a, b *Space) ([]Change, Compared, error) {
 		shared++
 	}
 	how.SharedLayers = shared
-	var numbers []uint64
-	for _, l := range slices.Concat(a.layers[shared:], b.layers[shared:]) {
-		for _, e := range l.index() {
-			for n := e.at / PageSize; n*PageSize < e.at+e.size; n++ {
-				numbers = append(numbers, n)
-			}
-		}
-	}
+	numbers := slices.Concat(a.wrote(shared), b.wrote(shared))
 	slices.Sort(numbers)
 	numbers = slices.Compact(numbers)
 	how.Candidates = len(numbers)

@@ -21,6 +21,7 @@ const (
 	room        = segmentSize - PageSize // what a segment holds after its header
 	noPlace     = ^uint64(0)
 	workers     = 8
+	maxSegments = 1 << 22 // 256 TiB of one layer, far past what a pool file holds
 )
 
 // Kinds of segment, as their headers number them.
@@ -120,16 +121,29 @@ func sealed(b []byte, magic string) bool {
 		crc32.Checksum(b[:PageSize-4], castagnoli) == le.Uint32(b[PageSize-4:])
 }
 
-// places gives the offsets of a layer's segments in order, and refuses a gap or a duplicate.
+// gone is the place of a segment that is not in the pool.
+const gone = -1
+
+// places gives the offsets of a layer's segments in order, and refuses a duplicate. Only a log may have gaps: virtax
+// takes back the segments of a log in which every byte was written again further on. Reading from a gap is refused.
 func (p *Pool) places(kind byte, layer string) ([]int64, error) {
 	found := append([]segment(nil), p.segments[segmentKey{kind, layer}]...)
 	sort.Slice(found, func(i, j int) bool { return found[i].ordinal < found[j].ordinal })
-	out := make([]int64, len(found))
+	var out []int64
 	for i, s := range found {
-		if s.ordinal != uint32(i) {
-			return nil, corrupt("layer %s has a missing or doubled segment", layer)
+		if i > 0 && s.ordinal == found[i-1].ordinal {
+			return nil, corrupt("layer %s has a doubled segment", layer)
 		}
-		out[i] = s.at
+		if s.ordinal != uint32(len(out)) && kind != kindLog {
+			return nil, corrupt("layer %s has a missing segment", layer)
+		}
+		if int64(s.ordinal) >= int64(maxSegments) {
+			return nil, corrupt("layer %s has a segment number %d", layer, s.ordinal)
+		}
+		for uint32(len(out)) < s.ordinal {
+			out = append(out, gone)
+		}
+		out = append(out, s.at)
 	}
 	return out, nil
 }

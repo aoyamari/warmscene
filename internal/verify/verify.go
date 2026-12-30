@@ -1,0 +1,478 @@
+// Package verify checks sealed evidence. It is written from FORMAT.md alone and shares no code with the rest of
+// Warmscene, so that a mistake in how evidence is written or read does not hide itself here. It needs no cluster, no
+// pool, no network and no root.
+package verify
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+)
+
+const (
+	format    = "warmscene-evidence/1"
+	pageBytes = 4096
+	chunk     = 1 << 20
+	zeros     = ^uint64(0)
+	mostSaid  = 20 // problems told one by one
+)
+
+type manifest struct {
+	Format string `json:"format"`
+	Points []struct {
+		Label, ID, State string
+		Memory           []space
+		Disks            []space
+	}
+	Changes []struct {
+		From, To, File string
+		Pages, Blocks  int
+	}
+	Files map[string]struct {
+		Size   int64
+		SHA256 string
+	}
+}
+
+// space is a memory region or a disk.
+type space struct {
+	Name    string
+	At      uint64
+	Size    uint64
+	Layers  []string
+	Content string
+}
+
+type changes struct {
+	From, To string
+	Pages    []change
+	Disks    []struct {
+		Name   string
+		Blocks []change
+	}
+}
+
+type change struct {
+	At            uint64
+	Before, After string
+}
+
+// Report is what a check found.
+type Report struct {
+	Seal     string   // of the folder as it is
+	Problems []string // none if the evidence is accepted
+	Points   int
+	Files    int
+	Bytes    int64
+	Pages    int // changed pages of memory that were found again
+	Blocks   int // changed blocks of disks that were found again
+}
+
+// Accepted reports whether the folder is the one that was sealed, and holds what it says.
+func (r *Report) Accepted() bool { return len(r.Problems) == 0 }
+
+func (r *Report) problem(format string, a ...any) {
+	if len(r.Problems) == mostSaid {
+		r.Problems = append(r.Problems, "and more")
+	}
+	if len(r.Problems) < mostSaid {
+		r.Problems = append(r.Problems, fmt.Sprintf(format, a...))
+	}
+}
+
+// Folder checks evidence against its seal, in four steps that each stand alone: the seal is of this manifest; the
+// files are the ones the manifest lists, no more and no fewer; the layers put together give the content the manifest
+// says each point has; and comparing the points page by page gives exactly the changes that were sealed.
+func Folder(path, seal string) *Report {
+	r := &Report{}
+	if to, err := filepath.EvalSymlinks(path); err == nil {
+		path = to
+	}
+	raw, err := os.ReadFile(filepath.Join(path, "manifest.json"))
+	if err != nil {
+		r.problem("the manifest cannot be read: %v", err)
+		return r
+	}
+	r.Seal = hash(raw)
+	if !strings.EqualFold(strings.TrimSpace(seal), r.Seal) {
+		r.problem("the seal is of another manifest")
+	}
+	var m manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		r.problem("the manifest cannot be read: %v", err)
+		return r
+	}
+	if m.Format != format {
+		r.problem("the format is %q and not %q", m.Format, format)
+		return r
+	}
+	r.files(path, &m)
+	r.contents(path, &m)
+	return r
+}
+
+func hash(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func (r *Report) files(path string, m *manifest) {
+	found := map[string]bool{}
+	err := filepath.WalkDir(path, func(at string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		name, err := filepath.Rel(path, at)
+		if err != nil {
+			return err
+		}
+		name = filepath.ToSlash(name)
+		switch {
+		case !e.Type().IsRegular():
+			r.problem("%s is not a plain file", name)
+		case name != "manifest.json":
+			found[name] = true
+		}
+		return nil
+	})
+	if err != nil {
+		r.problem("the folder cannot be read: %v", err)
+	}
+	names := make([]string, 0, len(m.Files))
+	for name := range m.Files {
+		names = append(names, name)
+		if !found[name] {
+			r.problem("%s is missing", name)
+		}
+	}
+	for name := range found {
+		if _, ok := m.Files[name]; !ok {
+			r.problem("%s was not sealed", name)
+		}
+	}
+	slices.Sort(names)
+	wrong := make([]string, len(names))
+	many(len(names), func(i int) {
+		if !found[names[i]] {
+			return
+		}
+		f, err := os.Open(filepath.Join(path, names[i]))
+		if err != nil {
+			wrong[i] = err.Error()
+			return
+		}
+		defer f.Close()
+		h := sha256.New()
+		n, err := io.Copy(h, f)
+		if want := m.Files[names[i]]; err != nil || n != want.Size || hex.EncodeToString(h.Sum(nil)) != want.SHA256 {
+			wrong[i] = names[i] + " was changed"
+		}
+	})
+	for i, w := range wrong {
+		if w != "" {
+			r.problem("%s", w)
+		}
+		r.Files++
+		r.Bytes += m.Files[names[i]].Size
+	}
+}
+
+// many runs a function for 0..n-1 on every processor.
+func many(n int, do func(int)) {
+	var wait sync.WaitGroup
+	next := make(chan int)
+	for range min(n, runtime.NumCPU()) {
+		wait.Go(func() {
+			for i := range next {
+				do(i)
+			}
+		})
+	}
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	wait.Wait()
+}
+
+// run is a stretch of addresses a layer wrote.
+type run struct{ at, size, place uint64 }
+
+type layer struct {
+	file *os.File
+	runs []run
+}
+
+func openLayer(path string) (*layer, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	l := &layer{file: f}
+	if err := l.read(); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	return l, nil
+}
+
+func (l *layer) read() error {
+	broken := errors.New("it is not a whole layer")
+	info, err := l.file.Stat()
+	if err != nil {
+		return err
+	}
+	size := uint64(info.Size())
+	if size < 24 {
+		return broken
+	}
+	end := make([]byte, 24)
+	if _, err := l.file.ReadAt(end, int64(size)-24); err != nil {
+		return err
+	}
+	count, table := binary.LittleEndian.Uint64(end[0:8]), binary.LittleEndian.Uint64(end[8:16])
+	if !bytes.Equal(end[16:], []byte("WSLAYER1")) || table > size-24 || (size-24-table)%24 != 0 || (size-24-table)/24 != count {
+		return broken
+	}
+	rows := make([]byte, size-24-table)
+	if _, err := l.file.ReadAt(rows, int64(table)); err != nil && err != io.EOF {
+		return err
+	}
+	var last uint64
+	for ; len(rows) > 0; rows = rows[24:] {
+		x := run{binary.LittleEndian.Uint64(rows[0:8]), binary.LittleEndian.Uint64(rows[8:16]), binary.LittleEndian.Uint64(rows[16:24])}
+		if x.at < last || x.size == 0 || x.at+x.size < x.at || (x.place != zeros && (x.place > table || x.size > table-x.place)) {
+			return broken
+		}
+		last = x.at + x.size
+		l.runs = append(l.runs, x)
+	}
+	return nil
+}
+
+// paint puts what the layer wrote over a buffer that starts at an address.
+func (l *layer) paint(buffer []byte, at uint64) error {
+	end := at + uint64(len(buffer))
+	for i := sort.Search(len(l.runs), func(i int) bool { return l.runs[i].at+l.runs[i].size > at }); i < len(l.runs) && l.runs[i].at < end; i++ {
+		x := l.runs[i]
+		from, to := max(x.at, at), min(x.at+x.size, end)
+		part := buffer[from-at : to-at]
+		if x.place == zeros {
+			clear(part)
+		} else if _, err := l.file.ReadAt(part, int64(x.place+from-x.at)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type pages map[uint64][sha256.Size]byte
+
+// put lays the layers of a space one over the other, lowest first, and hashes every page that is not all zeros.
+func (s *space) put(layers map[string]*layer) (pages, error) {
+	touched := map[uint64]bool{}
+	for _, name := range s.Layers {
+		l := layers[name]
+		if l == nil {
+			return nil, fmt.Errorf("%s cannot be used", name)
+		}
+		for _, x := range l.runs {
+			if x.at+x.size > s.Size {
+				return nil, fmt.Errorf("%s reaches past the end", name)
+			}
+			for c := x.at / chunk; c*chunk < x.at+x.size; c++ {
+				touched[c] = true
+			}
+		}
+	}
+	chunks := make([]uint64, 0, len(touched))
+	for c := range touched {
+		chunks = append(chunks, c)
+	}
+	out, lock, errs := pages{}, sync.Mutex{}, make([]error, len(chunks))
+	many(len(chunks), func(i int) {
+		buffer, at := make([]byte, chunk), chunks[i]*chunk
+		for _, name := range s.Layers {
+			if err := layers[name].paint(buffer, at); err != nil {
+				errs[i] = err
+				return
+			}
+		}
+		var none [pageBytes]byte
+		for p := uint64(0); p < chunk/pageBytes; p++ {
+			b := buffer[p*pageBytes : (p+1)*pageBytes]
+			if bytes.Equal(b, none[:]) {
+				continue
+			}
+			sum := sha256.Sum256(b)
+			lock.Lock()
+			out[at/pageBytes+p] = sum
+			lock.Unlock()
+		}
+	})
+	return out, errors.Join(errs...)
+}
+
+func (p pages) numbers() []uint64 {
+	out := make([]uint64, 0, len(p))
+	for n := range p {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (p pages) content() string {
+	h := sha256.New()
+	for _, n := range p.numbers() {
+		var number [8]byte
+		binary.LittleEndian.PutUint64(number[:], n)
+		sum := p[n]
+		h.Write(number[:])
+		h.Write(sum[:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (r *Report) contents(path string, m *manifest) {
+	layers := map[string]*layer{}
+	defer func() {
+		for _, l := range layers {
+			l.file.Close()
+		}
+	}()
+	for name := range m.Files {
+		if !strings.HasPrefix(name, "layers/") || !fs.ValidPath(name) {
+			continue
+		}
+		l, err := openLayer(filepath.Join(path, name))
+		if err != nil {
+			r.problem("%v", err)
+			continue
+		}
+		layers[name] = l
+	}
+	if len(m.Points) == 0 {
+		r.problem("there are no points")
+	}
+	if len(m.Changes) != max(len(m.Points)-1, 0) {
+		r.problem("%d comparisons were sealed for %d points", len(m.Changes), len(m.Points))
+		return
+	}
+	var before []pages
+	for i, p := range m.Points {
+		r.Points++
+		if _, ok := m.Files[p.State]; !ok {
+			r.problem("%s: its processor state is not among the files", p.Label)
+		}
+		var now []pages
+		for _, s := range slices.Concat(p.Memory, p.Disks) {
+			got, err := s.put(layers)
+			if err != nil {
+				r.problem("%s: %v", p.Label, err)
+				return
+			}
+			if got.content() != s.Content {
+				r.problem("%s: %s does not hold what was sealed", p.Label, s.called())
+			}
+			now = append(now, got)
+		}
+		if i > 0 {
+			r.changes(path, m, i, before, now)
+		}
+		before = now
+	}
+}
+
+func (s *space) called() string {
+	if s.Name != "" {
+		return "disk " + s.Name
+	}
+	return "memory"
+}
+
+// changes compares two points page by page and holds the result against the sealed list.
+func (r *Report) changes(path string, m *manifest, i int, before, now []pages) {
+	older, newer, said := m.Points[i-1], m.Points[i], m.Changes[i-1]
+	pair := older.Label + " to " + newer.Label
+	if said.From != older.Label || said.To != newer.Label || len(older.Memory) != len(newer.Memory) || len(older.Disks) != len(newer.Disks) || !fs.ValidPath(said.File) {
+		r.problem("%s: the sealed comparison is of other points", pair)
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(path, said.File))
+	var c changes
+	if err == nil {
+		err = json.Unmarshal(raw, &c)
+	}
+	if err != nil {
+		r.problem("%s: the sealed comparison cannot be read: %v", pair, err)
+		return
+	}
+	if c.From != older.ID || c.To != newer.ID || len(c.Disks) != len(newer.Disks) {
+		r.problem("%s: the sealed comparison is of other points", pair)
+		return
+	}
+	var memory []change
+	for j, s := range newer.Memory {
+		if older.Memory[j].At != s.At || older.Memory[j].Size != s.Size {
+			r.problem("%s: the points differ in shape", pair)
+			return
+		}
+		memory = append(memory, compare(before[j], now[j], s.At)...)
+	}
+	r.Pages += r.same(pair+": memory", memory, c.Pages)
+	blocks := 0
+	for j, s := range newer.Disks {
+		if older.Disks[j].Name != s.Name || older.Disks[j].Size != s.Size || c.Disks[j].Name != s.Name {
+			r.problem("%s: the points differ in shape", pair)
+			return
+		}
+		n := len(newer.Memory) + j
+		blocks += r.same(pair+": disk "+s.Name, compare(before[n], now[n], 0), c.Disks[j].Blocks)
+	}
+	r.Blocks += blocks
+	if len(memory) != said.Pages || blocks != said.Blocks {
+		r.problem("%s: the manifest counts %d pages and %d blocks, and there are %d and %d", pair, said.Pages, said.Blocks, len(memory), blocks)
+	}
+}
+
+func compare(a, b pages, base uint64) []change {
+	all := append(a.numbers(), b.numbers()...)
+	slices.Sort(all)
+	var none [pageBytes]byte
+	zero := sha256.Sum256(none[:])
+	sum := func(p pages, n uint64) string {
+		if x, ok := p[n]; ok {
+			return hex.EncodeToString(x[:])
+		}
+		return hex.EncodeToString(zero[:])
+	}
+	var out []change
+	for _, n := range slices.Compact(all) {
+		if x, y := sum(a, n), sum(b, n); x != y {
+			out = append(out, change{base + n*pageBytes, x, y})
+		}
+	}
+	return out
+}
+
+// same holds the changes found again against the sealed ones, and gives how many there are.
+func (r *Report) same(where string, found, sealed []change) int {
+	if !slices.Equal(found, sealed) {
+		r.problem("%s: the points do not give the %d changes that were sealed", where, len(sealed))
+	}
+	return len(found)
+}
