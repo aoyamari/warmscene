@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"slices"
@@ -82,8 +83,20 @@ type Kernel struct {
 	image, descriptors map[uint32]bool // pages of the kernel's own code and data, and of its array of pages
 }
 
+// whole gives how much of the memory is there from its first byte on without a gap.
+func whole(regions []Region) uint64 {
+	var held uint64
+	for _, r := range slices.SortedFunc(slices.Values(regions), func(a, b Region) int { return cmp.Compare(a.At, b.At) }) {
+		if r.At > held {
+			break
+		}
+		held = max(held, r.At+r.Size)
+	}
+	return held
+}
+
 // Open finds the kernel in a point's memory. It answers ErrUnknown unless the kernel there prints, byte for byte, the
-// line one of the known builds prints.
+// line one of the known builds prints, and ErrIncomplete if a part of the memory is missing.
 func Open(regions []Region, state []byte) (*Kernel, error) {
 	of, err := machineOf(state)
 	if err != nil {
@@ -93,14 +106,8 @@ func Open(regions []Region, state []byte) (*Kernel, error) {
 	if err != nil {
 		return nil, err
 	}
-	var held uint64
-	for _, r := range regions {
-		if r.At <= held {
-			held = max(held, r.At+r.Size)
-		}
-	}
-	if held < of.memory {
-		return nil, fmt.Errorf("%w: the point keeps %d bytes of a memory of %d", ErrUnknown, held, of.memory)
+	if held := whole(regions); held < of.memory {
+		return nil, fmt.Errorf("%w: %d bytes from the first on, of %d", ErrIncomplete, held, of.memory)
 	}
 	where := stretches(of.memory, of.growth)
 	for _, l := range known {

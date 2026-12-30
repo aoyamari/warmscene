@@ -268,6 +268,9 @@ type Diff struct {
 
 // Compare says what changed between two points, and what each change was.
 func Compare(from Source, a, b string) (*Diff, error) {
+	if a == b {
+		return nil, fmt.Errorf("both points are %s: a comparison is of two", a)
+	}
 	return Surely(from, func(from Source) (*Diff, error) { return comparePoints(from, a, b) })
 }
 

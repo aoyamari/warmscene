@@ -136,15 +136,33 @@ func TestOpenRefusesAnotherKernel(t *testing.T) {
 	if _, err := Open(tables(), state); !errors.Is(err, ErrUnknown) {
 		t.Errorf("got %v", err)
 	}
-	if _, err := Open(tables()[1:], state); !errors.Is(err, ErrUnknown) {
-		t.Errorf("with a part of the memory missing: %v", err)
-	}
 	// A page that cannot be read is no sign of another kernel.
 	damaged := errors.New("damaged")
 	regions := tables()
 	regions[0].ReaderAt = fails{damaged}
 	if _, err := Open(regions, state); !errors.Is(err, damaged) || errors.Is(err, ErrUnknown) {
 		t.Errorf("with memory that cannot be read: %v", err)
+	}
+}
+
+// Memory that is not all there is damage, and no reason to call the kernel unknown.
+func TestOpenRefusesMemoryWithGaps(t *testing.T) {
+	const all = 16 * pageSize
+	state := vmm(pageSize, 0xffffffff81000080)
+	part := func(at, size uint64) Region { return Region{at, size, bytes.NewReader(make([]byte, size))} }
+	for name, regions := range map[string][]Region{
+		"nothing":             nil,
+		"no beginning":        {part(pageSize, all-pageSize)},
+		"no end":              {part(0, all-pageSize)},
+		"a gap in the middle": {part(0, 4*pageSize), part(5*pageSize, all-5*pageSize)},
+	} {
+		if _, err := Open(regions, state); !errors.Is(err, ErrIncomplete) || errors.Is(err, ErrUnknown) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// In whatever order the parts come, they are all there.
+	if _, err := Open([]Region{part(8*pageSize, all-8*pageSize), part(0, 8*pageSize)}, state); !errors.Is(err, ErrUnknown) {
+		t.Errorf("all there, the last part first: %v", err)
 	}
 }
 

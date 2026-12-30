@@ -1,0 +1,195 @@
+package scene
+
+import (
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/aoyamari/warmscene/internal/chain"
+	"github.com/aoyamari/warmscene/internal/ext4test"
+	"github.com/aoyamari/warmscene/internal/guest"
+	"github.com/aoyamari/warmscene/internal/pool"
+)
+
+const memoryBytes = 16 * pool.PageSize
+
+// two is a machine at two moments, A and B, that has a disk with a filesystem on it and runs no kernel anyone knows.
+type two struct {
+	folder string
+	points map[string]*chain.Point
+	states map[string][]byte
+}
+
+type twoStore struct {
+	pool.Copies
+	two *two
+}
+
+func (s *twoStore) State(id string) ([]byte, error) { return s.two.states[id], nil }
+
+func (w *two) Points(ids []string, _ *Timer) (map[string]*chain.Point, Store, error) {
+	out := map[string]*chain.Point{}
+	for _, id := range ids {
+		out[id] = w.points[id]
+	}
+	return out, &twoStore{two: w, Copies: pool.Copies{File: func(name string) (*os.File, error) { return os.Open(filepath.Join(w.folder, name)) }}}, nil
+}
+
+// machine makes them from what the disk holds at each.
+func machine(t *testing.T, a, b []byte) *two {
+	t.Helper()
+	w := &two{t.TempDir(), map[string]*chain.Point{}, map[string][]byte{"A": []byte("no known state"), "B": []byte("no known state")}}
+	layer := func(name string, content []byte) {
+		all := slices.Clone(content)
+		for _, x := range []uint64{0, uint64(len(content)), 0, 1, uint64(len(content))} { // one run, and where its table is
+			all = binary.LittleEndian.AppendUint64(all, x)
+		}
+		if err := os.WriteFile(filepath.Join(w.folder, name), append(all, "WSLAYER1"...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memory := make([]byte, memoryBytes)
+	layer("memory a", memory)
+	memory[5*pool.PageSize] = 1
+	layer("memory b", memory)
+	layer("disk a", a)
+	layer("disk b", b)
+	for i, id := range []string{"A", "B"} {
+		w.points[id] = &chain.Point{ID: id,
+			Memory: []chain.Region{{Size: memoryBytes, Layers: []string{"memory a", "memory b"}[:i+1]}},
+			Disks:  []chain.Disk{{Name: "data", Size: uint64(len(a)), Layers: []string{"disk a", "disk b"}[:i+1]}},
+		}
+	}
+	return w
+}
+
+// changedDisk is a disk before and after something wrote to /old and /new on it.
+func changedDisk() (before, after []byte) {
+	before, after = ext4test.Tiny(), ext4test.Tiny()
+	after[8*ext4test.BlockSize], after[12*ext4test.BlockSize] = 1, 1
+	return before, after
+}
+
+func TestCompare(t *testing.T) {
+	d, err := Compare(machine(t, ext4test.Tiny(), ext4test.Tiny()), "A", "B")
+	if err != nil || len(d.Pages) != 1 || len(d.Disks[0].Blocks) != 0 {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	if d, err = Compare(machine(t, ext4test.Tiny(), ext4test.Tiny()), "B", "A"); err == nil {
+		t.Errorf("compared the later point with the older one: %+v", d)
+	}
+}
+
+func TestCompareRefusesOnePointTwice(t *testing.T) {
+	for _, id := range []string{"A", "B"} {
+		if _, err := Compare(machine(t, ext4test.Tiny(), ext4test.Tiny()), id, id); err == nil || !strings.Contains(err.Error(), "both points are "+id) {
+			t.Errorf("%s and %s: %v", id, id, err)
+		}
+	}
+}
+
+func TestCompareRefusesNoMemory(t *testing.T) {
+	w := machine(t, ext4test.Tiny(), ext4test.Tiny())
+	w.points["A"].Memory, w.points["B"].Memory = nil, nil
+	if _, err := Compare(w, "A", "B"); err == nil || !strings.Contains(err.Error(), "has no memory") {
+		t.Error(err)
+	}
+	if _, _, err := Kernel(w, "A"); err == nil || !strings.Contains(err.Error(), "has no memory") {
+		t.Error(err)
+	}
+}
+
+// stateOf is a processor state of a machine with so many bytes of memory.
+func stateOf(memory uint64) []byte {
+	field := func(number uint64, b []byte) []byte {
+		return append(binary.AppendUvarint(binary.AppendUvarint(nil, number<<3|2), uint64(len(b))), b...)
+	}
+	registers := make([]byte, 312)
+	registers[241] = 0x10 // the first page table is at 0x1000
+	entry := binary.AppendUvarint(append(binary.AppendUvarint([]byte{1 << 3}, 0xC0000082), 2<<3), 0xffffffff81000080)
+	out := binary.AppendUvarint([]byte("virtax-s\x01\x00\x00\x00\x18"), memory)
+	return append(out, field(4, append(field(4, registers), field(9, entry)...))...)
+}
+
+// A point that lost a part of its memory is damaged. It is no point of a machine with an unknown kernel.
+func TestCompareRefusesMemoryThatIsNotAllThere(t *testing.T) {
+	w := machine(t, ext4test.Tiny(), ext4test.Tiny())
+	w.states["A"], w.states["B"] = stateOf(memoryBytes), stateOf(memoryBytes)
+	if d, err := Compare(w, "A", "B"); err != nil || d.A.KernelReason == "" {
+		t.Fatalf("with all of it: %v", err)
+	}
+	w.states["B"] = stateOf(memoryBytes + pool.PageSize)
+	if _, err := Compare(w, "A", "B"); !errors.Is(err, guest.ErrIncomplete) {
+		t.Errorf("a page is missing: %v", err)
+	}
+	if _, _, err := Kernel(w, "B"); !errors.Is(err, guest.ErrIncomplete) {
+		t.Errorf("a page is missing, and nothing to compare: %v", err)
+	}
+}
+
+// TestFilesystemsNotRead is a disk whose filesystem can be read at one of the points only. Every changed block still has
+// a row, and no file is called new because nobody could look for it before.
+func TestFilesystemsNotRead(t *testing.T) {
+	before, after := changedDisk()
+	rows := func(a, b []byte) (map[string]string, *Summary, *Diff) {
+		t.Helper()
+		d, err := Compare(machine(t, a, b), "A", "B")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, out, blocks := Summarize(d, nil), map[string]string{}, 0
+		for _, r := range s.Rows {
+			out[r.Name] = r.Status
+			blocks += r.Blocks
+		}
+		if blocks != len(d.Disks[0].Blocks) || blocks != s.Blocks {
+			t.Errorf("%d blocks changed, and the rows have %d", len(d.Disks[0].Blocks), blocks)
+		}
+		return out, s, d
+	}
+	if got, _, _ := rows(before, after); got["/old"] != "changed" || got["/new"] != "changed" {
+		t.Errorf("both can be read: %v", got)
+	}
+
+	broken := slices.Clone(before)
+	broken[1024+0x38] = 0
+	got, _, d := rows(broken, after)
+	if got["/old"] != "changed" || got["/new"] != "changed" {
+		t.Errorf("the older one cannot be read: %v", got)
+	}
+	for name, status := range got {
+		if status == "new" || status == "removed" || status == "renamed" {
+			t.Errorf("the older one cannot be read, and %s is %s", name, status)
+		}
+	}
+	if d.A.Disks[0].Reason == "" || d.B.Disks[0].Reason != "" {
+		t.Errorf("%q, %q", d.A.Disks[0].Reason, d.B.Disks[0].Reason)
+	}
+
+	broken = slices.Clone(after)
+	broken[1024+0x38] = 0
+	if got, _, _ = rows(before, broken); got["/old"] != "" || len(got) != 2 {
+		t.Errorf("the later one cannot be read: %v", got)
+	}
+}
+
+// A file whose page changed in memory goes by what the disks say of it, and at the older point they say nothing.
+func TestCachedFileOfAFilesystemNotRead(t *testing.T) {
+	before, after := ext4test.Tiny(), ext4test.Tiny()
+	before[1024+0x38], after[8*ext4test.BlockSize] = 0, 1
+	d, err := Compare(machine(t, before, after), "A", "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.A.Kernel, d.B.Kernel = &guest.Kernel{}, &guest.Kernel{}
+	for path, want := range map[string]string{"/old": "/old", "/new": "files read from the disks", "/none": "files read from the disks"} {
+		d.Pages[0].Now = guest.Page{Kind: guest.KindFile, File: &guest.Cached{Path: path, Device: "vda", Filesystem: "ext4"}}
+		if r := Summarize(d, nil).PageRows[0]; r.Name != want || r.Status == "new" {
+			t.Errorf("%s: %+v", path, r)
+		}
+	}
+}

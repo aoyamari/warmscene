@@ -16,6 +16,10 @@ var le = binary.LittleEndian
 // ErrUnknown means the guest is not one this package knows for certain. It never guesses at a kernel's structures.
 var ErrUnknown = errors.New("the guest's kernel is not one this program knows")
 
+// ErrIncomplete means the point does not hold all the memory its machine had. That is damage, and says nothing about
+// which kernel it is.
+var ErrIncomplete = errors.New("the point does not hold all of its machine's memory")
+
 const (
 	pageSize = 4096
 	present  = 1 << 0

@@ -267,7 +267,10 @@ func memfd(b []byte) (*os.File, error) {
 // chain of the one before it. Anything else is refused.
 func Order(points map[string]*Point) ([]string, error) {
 	ids := make([]string, 0, len(points))
-	for id := range points {
+	for id, p := range points {
+		if len(p.Memory) == 0 {
+			return nil, fmt.Errorf("point %s has no memory", id)
+		}
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool {

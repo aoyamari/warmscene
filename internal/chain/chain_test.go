@@ -61,6 +61,19 @@ func TestOrderRefuses(t *testing.T) {
 	}
 }
 
+func TestOrderRefusesNoMemory(t *testing.T) {
+	none := func() *Point { return &Point{Disks: point("a | x").Disks} }
+	for name, points := range map[string]map[string]*Point{
+		"one point":       {"one": none()},
+		"one of two":      {"one": none(), "two": point("a | x")},
+		"none of the two": {"one": none(), "two": none()},
+	} {
+		if got, err := Order(points); err == nil || !strings.Contains(err.Error(), "has no memory") {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+}
+
 func TestReadRefusesAnEmptyRecord(t *testing.T) {
 	if _, err := Read(t.Context(), t.TempDir(), []string{"point"}); err == nil {
 		t.Error("read a point from nothing")

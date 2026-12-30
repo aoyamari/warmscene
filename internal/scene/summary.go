@@ -148,17 +148,20 @@ type files struct {
 	blocks map[fileID]int      // changed blocks of its contents
 }
 
-// files lines up the files of the two points.
+// files lines up the files of the two points. If only the filesystem of the later one could be read, the files are
+// there and their states before are not, and nothing is known of files that came or went.
 func (s *summary) files() *files {
 	f := &files{byID: map[fileID]*fileState{}, blocks: map[fileID]int{}}
 	for i, dd := range s.Disks {
 		paths := map[string]fileID{}
 		f.byPath = append(f.byPath, paths)
-		if dd.before.FS == nil || dd.after.FS == nil {
+		if dd.after.FS == nil {
 			continue
 		}
-		for number, n := range dd.before.FS.Files() {
-			f.byID[fileID{i, number, n.Generation}] = &fileState{before: n}
+		if dd.before.FS != nil {
+			for number, n := range dd.before.FS.Files() {
+				f.byID[fileID{i, number, n.Generation}] = &fileState{before: n}
+			}
 		}
 		for number, n := range dd.after.FS.Files() {
 			id := fileID{i, number, n.Generation}
@@ -179,6 +182,9 @@ func (s *summary) files() *files {
 				}
 			}
 		}
+		if dd.before.FS == nil {
+			continue
+		}
 		// Files that came or went, or lost or got a name, have a row even if no block of their contents changed.
 		for id, st := range f.byID {
 			if id.disk != i || id.inode < 11 {
@@ -197,6 +203,7 @@ func (s *summary) fileRow(id fileID, st *fileState) *Row {
 		dd, n := s.Disks[id.disk], st.after
 		r.Kind, r.Disk, r.Status = "file", dd.Name, "changed"
 		switch {
+		case dd.before.FS == nil: // it may be new, and nobody can tell
 		case st.before == nil:
 			r.Status = "new"
 		case st.after == nil:
@@ -317,7 +324,7 @@ func (s *summary) cached(p Page, f *files) *Row {
 		}
 		id, ok := f.byPath[i][c.Path]
 		st := f.byID[id]
-		if ok && (c.Dirty || st.before == nil || f.blocks[id] > 0) {
+		if ok && (c.Dirty || f.blocks[id] > 0 || (st.before == nil && s.Disks[i].before.FS != nil)) {
 			return s.holders(s.fileRow(id, st), c)
 		}
 		if !ok && c.Dirty { // written so lately that not even its name is on the disk
