@@ -23,6 +23,22 @@ type two struct {
 	folder string
 	points map[string]*chain.Point
 	states map[string][]byte
+	broken int64 // where a page of the memory begins that cannot be read, in the file it is in
+}
+
+var errBroken = errors.New("this cannot be read")
+
+// file is a layer's copy with a page in it that cannot be read.
+type file struct {
+	*bytes.Reader
+	broken int64
+}
+
+func (f file) ReadAt(out []byte, at int64) (int, error) {
+	if at < f.broken+pool.PageSize && f.broken < at+int64(len(out)) {
+		return 0, errBroken
+	}
+	return f.Reader.ReadAt(out, at)
 }
 
 type twoStore struct {
@@ -39,29 +55,35 @@ func (w *two) Points(ids []string, _ *Timer) (map[string]*chain.Point, Store, er
 	}
 	return out, &twoStore{two: w, Copies: pool.Copies{File: func(name string) (pool.File, error) {
 		b, err := os.ReadFile(filepath.Join(w.folder, name))
+		if w.broken > 0 && strings.HasPrefix(name, "memory") {
+			return file{bytes.NewReader(b), w.broken}, err
+		}
 		return bytes.NewReader(b), err
 	}}}, nil
+}
+
+// layer writes the copy of a layer that has one run.
+func (w *two) layer(t *testing.T, name string, content []byte) {
+	t.Helper()
+	all := slices.Clone(content)
+	for _, x := range []uint64{0, uint64(len(content)), 0, 1, uint64(len(content))} { // the run, and where its table is
+		all = binary.LittleEndian.AppendUint64(all, x)
+	}
+	if err := os.WriteFile(filepath.Join(w.folder, name), append(all, "WSLAYER1"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // machine makes them from what the disk holds at each.
 func machine(t *testing.T, a, b []byte) *two {
 	t.Helper()
-	w := &two{t.TempDir(), map[string]*chain.Point{}, map[string][]byte{"A": []byte("no known state"), "B": []byte("no known state")}}
-	layer := func(name string, content []byte) {
-		all := slices.Clone(content)
-		for _, x := range []uint64{0, uint64(len(content)), 0, 1, uint64(len(content))} { // one run, and where its table is
-			all = binary.LittleEndian.AppendUint64(all, x)
-		}
-		if err := os.WriteFile(filepath.Join(w.folder, name), append(all, "WSLAYER1"...), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	w := &two{folder: t.TempDir(), points: map[string]*chain.Point{}, states: map[string][]byte{"A": []byte("no known state"), "B": []byte("no known state")}}
 	memory := make([]byte, memoryBytes)
-	layer("memory a", memory)
+	w.layer(t, "memory a", memory)
 	memory[5*pool.PageSize] = 1
-	layer("memory b", memory)
-	layer("disk a", a)
-	layer("disk b", b)
+	w.layer(t, "memory b", memory)
+	w.layer(t, "disk a", a)
+	w.layer(t, "disk b", b)
 	for i, id := range []string{"A", "B"} {
 		w.points[id] = &chain.Point{ID: id,
 			Memory: []chain.Region{{Size: memoryBytes, Layers: []string{"memory a", "memory b"}[:i+1]}},

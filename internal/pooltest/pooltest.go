@@ -104,12 +104,26 @@ func (m *Image) Memory(layer string, pages ...Page) int64 {
 		runs = le.AppendUint64(le.AppendUint64(runs, p.Number*PageSize), PageSize)
 		data = append(data, Filled(p)...)
 	}
+	return m.memory(layer, runs, data)
+}
+
+// Whole writes a layer of memory that has every page from the first on, whatever is in them.
+func (m *Image) Whole(layer string, data []byte) {
+	var runs []byte
+	for at := range len(data) / PageSize {
+		runs = le.AppendUint64(le.AppendUint64(runs, uint64(at)*PageSize), PageSize)
+	}
+	m.memory(layer, runs, data)
+}
+
+func (m *Image) memory(layer string, runs, data []byte) int64 {
+	number := len(runs) / 16
 	for at := 0; at < len(data); at += pieceSize {
 		runs = le.AppendUint32(runs, crc32.Checksum(data[at:min(at+pieceSize, len(data))], castagnoli))
 	}
 	h := make([]byte, PageSize)
 	body := pad(bytes.Clone(runs))
-	le.PutUint64(h[16:], uint64(len(pages)))
+	le.PutUint64(h[16:], uint64(number))
 	le.PutUint64(h[24:], uint64(len(data)))
 	le.PutUint64(h[32:], pieceSize)
 	le.PutUint64(h[40:], uint64(PageSize+len(body)))

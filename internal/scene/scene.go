@@ -196,7 +196,7 @@ func moments(store Store, points map[string]*chain.Point) ([]*Moment, error) {
 
 // Explain reads the guest's kernel and filesystems. What cannot be read is left unnamed, with the reason: a kernel or
 // a filesystem that is not known is no error, and is never guessed at. Damaged data is an error, and so is a point that is not
-// all there.
+// all there. It makes no difference how late that turns out: with an error, nothing of the moment is to be used.
 func (m *Moment) Explain(from Store) error {
 	state, err := from.State(m.ID)
 	if err != nil {
@@ -230,6 +230,9 @@ func (m *Moment) Explain(from Store) error {
 				d.Mount = where
 			}
 		}
+	}
+	if m.Kernel != nil {
+		return m.Kernel.Failed()
 	}
 	return nil
 }

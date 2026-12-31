@@ -174,18 +174,27 @@ of its address space, and the page of physical memory, in hexadecimal.`)
 	if err != nil {
 		return err
 	}
+	return printMaps(source, point, *names)
+}
+
+// printMaps lists all pages, or nothing at all if any part of the point could not be read. Once the kernel is there, the
+// pages are too: listing them reads nothing any more.
+func printMaps(source scene.Source, point string, names bool) error {
 	k, store, err := scene.Kernel(source, point)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	if err := k.Failed(); err != nil {
+		return err
+	}
 	w := bufio.NewWriter(stdout)
 	k.EachMapping(func(p *guest.Process, address, page uint64) {
 		fmt.Fprintf(w, "%d %x %x", p.PID, address/4096, page)
-		if *names {
+		if names {
 			fmt.Fprintf(w, " %s", plain(p.Name))
 		}
 		fmt.Fprintln(w)
 	})
-	return errors.Join(k.Failed(), w.Flush())
+	return w.Flush()
 }
