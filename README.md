@@ -69,10 +69,11 @@ that `open` runs. The evidence keeps the IDs too.
 ## An incident, from start to end
 
 This one is staged, and you can stage it yourself: `asroot python3 demo/rehearse.py FOLDER` takes about four minutes,
-and the same with `--remove` for the folder cleans up. It builds its machine from a public image and three Debian
-packages, so the worker needs the internet for it. A small shop takes orders in a machine of 512 MiB. Two points of
-it were captured as a matter of routine. Then someone comes in through a hole in the shop, and payouts go to another
-account. The shop's owner runs one command, and between the two moments it captures, the intruder cleans up and leaves:
+and the same with `--remove` for the folder cleans up: it removes whatever has a name beginning with `warmscene-demo`.
+It builds its machine from a public image and three Debian packages, so the worker needs the internet for it. A small
+shop takes orders in a machine of 512 MiB. Two points of it were captured as a matter of routine. Then someone comes in
+through a hole in the shop, and payouts go to another account. The shop's owner runs one command, and between the two
+moments it captures, the intruder cleans up and leaves:
 
 ```sh
 asroot ./warmscene seal --with POINT,POINT --points 2 --why "Customers see a strange payout account" MACHINE evidence
