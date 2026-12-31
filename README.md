@@ -236,9 +236,10 @@ tables, disk buffers and free pages, was never held against another source.
   anything is sealed.
 - The names come from the guest's kernel. Root inside the machine can lie to it. `verify` checks the bytes and the list
   of changes; it cannot check that a process told the truth about its name.
-- A file is called `new` only if the older point shows that it was not there. Where nobody can tell, because that point's
-  kernel or filesystem could not be read, it is `changed`. One case is left: a file made in the last seconds before the
-  older point, not on its disk yet, and with none of its pages among the changed ones, is still called new.
+- A file is called `new` only if the older point shows that it was not there. Where nobody can tell, because the kernel
+  of one of the two points is not known or the older filesystem could not be read, it is `changed`. One case is left: a
+  file made in the last seconds before the older point, not on its disk yet, and with none of its pages among the changed
+  ones, is still called new.
 - Processes that began and ended between two points leave only pages nobody has any more. They are counted, not named.
 - `--quiet` compares amounts, not meaning. A file that is made anew is always above the line, and so is a program with a
   connection it did not have before, be it only a customer's. And an intruder who does little, inside a program that is

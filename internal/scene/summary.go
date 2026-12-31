@@ -214,7 +214,10 @@ func (s *summary) fileRow(id fileID, st *fileState) *Row {
 		switch {
 		case dd.before.FS == nil: // it may be new, and nobody can tell
 		case st.before == nil:
-			r.Status = "new"
+			// It was not on the disk. It can have been in memory, and not written yet: that is for the kernels to say.
+			if s.A.Kernel != nil && s.B.Kernel != nil {
+				r.Status = "new"
+			}
 		case st.after == nil:
 			r.Status, n = "removed", st.before
 		case !slices.Equal(st.before.Paths, st.after.Paths):
@@ -324,12 +327,18 @@ func paths(c *guest.Cached) []string {
 // inMemory are the filesystems that have no disk. All there is of their files is in memory, always.
 var inMemory = map[string]bool{"tmpfs": true, "ramfs": true, "devtmpfs": true, "hugetlbfs": true}
 
+// had reports whether the file a page is of now was in memory at the older point already. It says nothing if that point's
+// kernel is not known.
+func had(p Page) bool {
+	return p.Had || p.Was.File != nil && p.Was.File.Path == p.Now.File.Path
+}
+
 // absent reports whether a file with a page in memory was not there at the older point, for certain. It was not in the
 // memory of that moment, and not on its disk either: so both must be known, and a disk that has the name or the number
 // for some file leaves it open.
 func (s *summary) absent(p Page, f *files, disk int) bool {
 	c := p.Now.File
-	if s.A.Kernel == nil || p.Had || p.Was.File != nil && p.Was.File.Path == c.Path {
+	if s.A.Kernel == nil || had(p) {
 		return false
 	}
 	if disk < 0 {
@@ -354,7 +363,7 @@ func (s *summary) cached(p Page, f *files) *Row {
 		st := f.byID[id]
 		if ok && (c.Dirty || f.blocks[id] > 0 || (st.before == nil && s.Disks[i].before.FS != nil)) {
 			r := s.fileRow(id, st)
-			if r.Status == "new" && p.Had { // the older point had it, and had not written it to the disk yet
+			if r.Status == "new" && had(p) { // the older point had it, and had not written it to the disk yet
 				r.Status = "changed"
 			}
 			return s.holders(r, c)
