@@ -16,6 +16,10 @@ var le = binary.LittleEndian
 // ErrUnknown means the guest is not one this package knows for certain. It never guesses at a kernel's structures.
 var ErrUnknown = errors.New("the guest's kernel is not one this program knows")
 
+// ErrDamaged means that what the point keeps besides its bytes, the state of its processors and the list of its memory
+// regions, is of a kind this package knows, and is not whole or cannot be. It says nothing about which kernel it is.
+var ErrDamaged = errors.New("the point is damaged")
+
 // ErrIncomplete means the point does not hold all the memory its machine had. That is damage, and says nothing about
 // which kernel it is.
 var ErrIncomplete = errors.New("the point does not hold all of its machine's memory")
@@ -182,17 +186,30 @@ type machine struct {
 	processors     []processor
 }
 
-// machineOf reads a VMM state: a protobuf message after eight bytes of magic and four of version.
+// machineOf reads a VMM state: a protobuf message after eight bytes of magic and four of version. One of another format
+// or for another kind of processor is unknown. One of this format that is not all there is damaged.
 func machineOf(state []byte) (*machine, error) {
-	if len(state) < 12 || string(state[:8]) != "virtax-s" {
+	const magic, version = "virtax-s", 1
+	if n := min(len(state), len(magic)); string(state[:n]) != magic[:n] {
 		return nil, fmt.Errorf("%w: its processor state has another format", ErrUnknown)
+	}
+	if len(state) < len(magic)+4 {
+		return nil, errCut
+	}
+	if v := le.Uint32(state[len(magic):]); v != version {
+		return nil, fmt.Errorf("%w: its processor state has version %d of the format, and not %d", ErrUnknown, v, version)
 	}
 	const lstar = 0xC0000082
 	out := &machine{}
-	err := fields(state[12:], func(number, value uint64, vcpu []byte) error {
+	var cpus, found uint64
+	seen := map[uint64]bool{}
+	err := fields(state[len(magic)+4:], func(number, value uint64, vcpu []byte) error {
+		seen[number] = true
 		switch {
 		case number == 1 && value != 0:
 			return fmt.Errorf("%w: it is not an x86-64 machine", ErrUnknown)
+		case number == 2:
+			cpus = value
 		case number == 3:
 			out.memory = value
 		case number == 11:
@@ -201,11 +218,16 @@ func machineOf(state []byte) (*machine, error) {
 		if number != 4 || vcpu == nil {
 			return nil
 		}
+		found++
 		var p processor
+		registers := false
 		if err := fields(vcpu, func(number, _ uint64, b []byte) error {
 			switch {
-			case number == 4 && len(b) >= 248: // struct kvm_sregs
-				p.cr3 = le.Uint64(b[240:])
+			case number == 4: // struct kvm_sregs
+				if len(b) < 248 {
+					return errCut
+				}
+				registers, p.cr3 = true, le.Uint64(b[240:])
 			case number == 9: // an MSR: its index and its value
 				var index, value uint64
 				if err := fields(b, func(number, x uint64, _ []byte) error {
@@ -227,6 +249,9 @@ func machineOf(state []byte) (*machine, error) {
 		}); err != nil {
 			return err
 		}
+		if !registers {
+			return fmt.Errorf("%w: a processor has no registers", ErrDamaged)
+		}
 		if p.cr3 != 0 && p.lstar != 0 {
 			out.processors = append(out.processors, p)
 		}
@@ -235,19 +260,25 @@ func machineOf(state []byte) (*machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(out.processors) == 0 || out.memory == 0 {
-		return nil, fmt.Errorf("%w: no processor state", ErrUnknown)
+	// virtax-vmm writes all of these, whatever the machine, so a state that was cut where a field ends lacks some of them.
+	// Only a cut after the last of them is not noticed here. The pool's checksum and the hash in evidence are of all of it.
+	if cpus == 0 || found != cpus || out.memory == 0 || !seen[5] || !seen[6] || !seen[10] {
+		return nil, errCut
+	}
+	if len(out.processors) == 0 {
+		return nil, fmt.Errorf("%w: none of its processors runs one", ErrUnknown)
 	}
 	return out, nil
 }
 
+var errCut = fmt.Errorf("%w: its processor state is cut short", ErrDamaged)
+
 // fields walks one protobuf message without its schema.
 func fields(b []byte, do func(number, value uint64, bytes []byte) error) error {
-	broken := fmt.Errorf("%w: its processor state is cut short", ErrUnknown)
 	for len(b) > 0 {
 		key, n := binary.Uvarint(b)
 		if n <= 0 {
-			return broken
+			return errCut
 		}
 		b = b[n:]
 		var value uint64
@@ -255,27 +286,27 @@ func fields(b []byte, do func(number, value uint64, bytes []byte) error) error {
 		switch key & 7 {
 		case 0:
 			if value, n = binary.Uvarint(b); n <= 0 {
-				return broken
+				return errCut
 			}
 			b = b[n:]
 		case 1:
 			if len(b) < 8 {
-				return broken
+				return errCut
 			}
 			value, b = le.Uint64(b), b[8:]
 		case 5:
 			if len(b) < 4 {
-				return broken
+				return errCut
 			}
 			value, b = uint64(le.Uint32(b)), b[4:]
 		case 2:
 			size, n := binary.Uvarint(b)
 			if n <= 0 || size > uint64(len(b)-n) {
-				return broken
+				return errCut
 			}
 			part, b = b[n:n+int(size)], b[n+int(size):]
 		default:
-			return broken
+			return errCut
 		}
 		if err := do(key>>3, value, part); err != nil {
 			return err

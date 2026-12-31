@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/aoyamari/warmscene/internal/chain"
 	"github.com/aoyamari/warmscene/internal/evidence"
 	"github.com/aoyamari/warmscene/internal/scene"
 	"github.com/aoyamari/warmscene/internal/verify"
@@ -168,7 +169,30 @@ var harms = map[string]func(*evidence.Manifest){
 	"a layer nobody listed":   func(m *evidence.Manifest) { m.Points[0].Memory[0].Layers[0] = "layers/none" },
 	"memory without an end":   func(m *evidence.Manifest) { m.Points[0].Memory[0].Size = math.MaxUint64 },
 	"memory nowhere":          func(m *evidence.Manifest) { m.Points[0].Memory[0].At = math.MaxUint64 - 4095 },
-	"a comparison too few":    func(m *evidence.Manifest) { m.Changes = m.Changes[1:] },
+	// Neither of the first two has a page that is not all zeros, so everything else in the folder is as it should be.
+	"an empty region": func(m *evidence.Manifest) {
+		for i := range m.Points {
+			m.Points[i].Memory = append(m.Points[i].Memory, evidence.Region{At: pages * 4096, Layers: []string{}, Content: hashOf(nil)})
+		}
+	},
+	"a region inside another": func(m *evidence.Manifest) {
+		for i := range m.Points {
+			m.Points[i].Memory = append(m.Points[i].Memory, evidence.Region{At: 4096, Size: 4096, Layers: []string{}, Content: hashOf(nil)})
+		}
+	},
+	"the same region twice": func(m *evidence.Manifest) {
+		for i := range m.Points {
+			m.Points[i].Memory = append(m.Points[i].Memory, m.Points[i].Memory[0])
+		}
+	},
+	"regions that overlap by a page": func(m *evidence.Manifest) {
+		for i := range m.Points {
+			more := m.Points[i].Memory[0]
+			more.At = (pages - 1) * 4096
+			m.Points[i].Memory = append(m.Points[i].Memory, more)
+		}
+	},
+	"a comparison too few": func(m *evidence.Manifest) { m.Changes = m.Changes[1:] },
 }
 
 func TestShape(t *testing.T) {
@@ -185,6 +209,46 @@ func TestShape(t *testing.T) {
 				t.Error("opened it")
 			}
 		})
+	}
+}
+
+// Regions that follow one another, or have a gap between them, are in order, whichever comes first.
+func TestRegions(t *testing.T) {
+	for _, at := range []uint64{pages * 4096, (pages + 10) * 4096} {
+		for _, first := range []bool{false, true} {
+			source, order := incident(t)
+			for _, p := range source.(points).chains {
+				more := p.Memory[0]
+				if more.At = at; first {
+					p.Memory = append([]chain.Region{more}, p.Memory...)
+				} else {
+					p.Memory = append(p.Memory, more)
+				}
+			}
+			d, err := evidence.Seal(source, order)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if accepted, err := both(t, d.Path, d.Seal); !accepted || err != nil {
+				t.Errorf("one more at %d, the first in the list: %v: accepted %v, opened %v", at, first, accepted, err)
+			}
+		}
+	}
+}
+
+// What could not be opened is not sealed in the first place.
+func TestSealRefusesRegions(t *testing.T) {
+	for _, more := range []chain.Region{{At: 0, Size: pages * 4096}, {At: 4096, Size: 4096}, {At: pages * 4096}} {
+		source, order := incident(t)
+		for _, p := range source.(points).chains {
+			if more.Layers = p.Memory[0].Layers; more.Size < pages*4096 {
+				more.Layers = nil
+			}
+			p.Memory = append(p.Memory, more)
+		}
+		if _, err := evidence.Seal(source, order); err == nil {
+			t.Errorf("sealed %d bytes at %d twice", more.Size, more.At)
+		}
 	}
 }
 

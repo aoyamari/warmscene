@@ -102,7 +102,17 @@ func vmm(cr3, lstar uint64) []byte {
 	sregs := make([]byte, 312)
 	le.PutUint64(sregs[240:], cr3)
 	cpu := message(1, uint64(0), 4, sregs, 9, message(1, uint64(0x10), 2, uint64(7)), 9, message(1, uint64(0xC0000082), 2, lstar))
-	return append([]byte("virtax-s\x01\x00\x00\x00"), message(1, uint64(0), 3, uint64(16*pageSize), 4, cpu)...)
+	return stateOf(1, 16*pageSize, cpu)
+}
+
+// stateOf is a state with what virtax-vmm always writes: so many processors, the memory, each processor, the chips, the
+// old devices, and how many processors there can be.
+func stateOf(cpus, memory uint64, processors ...[]byte) []byte {
+	out := append([]byte("virtax-s\x01\x00\x00\x00"), message(2, cpus, 3, memory)...)
+	for _, p := range processors {
+		out = append(out, message(4, p)...)
+	}
+	return append(out, message(5, []byte("chips"), 6, []byte("serial"), 10, max(cpus, 1))...)
 }
 
 func TestMachine(t *testing.T) {
@@ -115,15 +125,55 @@ func TestMachine(t *testing.T) {
 	if len(got) != 1 || got[0].cr3 != 0x1234000 || got[0].lstar != 0xffffffff81000080 || of.memory != 16*pageSize {
 		t.Fatalf("%+v", of)
 	}
-	for n := range len(state) { // cut anywhere, it is refused and nothing panics
-		if _, err := machineOf(state[:n]); !errors.Is(err, ErrUnknown) {
+	for n := range len(state) { // cut anywhere, it is damaged and nothing panics
+		if _, err := machineOf(state[:n]); !errors.Is(err, ErrDamaged) || errors.Is(err, ErrUnknown) {
 			t.Fatalf("cut to %d bytes: %v", n, err)
 		}
 	}
-	other := bytes.Clone(state)
-	other[0] = 'V'
-	if _, err := machineOf(other); !errors.Is(err, ErrUnknown) {
-		t.Errorf("another magic: %v", err)
+}
+
+// A state that cannot be what virtax-vmm writes is damaged. One that something else wrote is unknown, and so is one of a
+// machine that runs no kernel: with those the pages can still be compared.
+func TestMachineDamagedOrUnknown(t *testing.T) {
+	const cr3, lstar = 0x1234000, 0xffffffff81000080
+	sregs := func(size int, cr3 uint64) []byte {
+		b := make([]byte, max(size, 248))
+		le.PutUint64(b[240:], cr3)
+		return b[:size]
+	}
+	entry := message(1, uint64(0xC0000082), 2, uint64(lstar))
+	cpu, stopped := message(4, sregs(312, cr3), 9, entry), message(4, sregs(312, 0))
+	other := func(at int, b byte) []byte {
+		state := vmm(cr3, lstar)
+		state[at] = b
+		return state
+	}
+	arm := append([]byte("virtax-s\x01\x00\x00\x00"), message(1, uint64(1), 2, uint64(1), 3, uint64(pageSize), 4, message(12, []byte("a register")))...)
+	for name, c := range map[string]struct {
+		state []byte
+		want  error
+	}{
+		"one processor":                       {stateOf(1, pageSize, cpu), nil},
+		"two, and one is not started":         {stateOf(2, pageSize, cpu, stopped), nil},
+		"another magic":                       {other(0, 'V'), ErrUnknown},
+		"another end of the magic":            {other(7, 'S'), ErrUnknown},
+		"a later version":                     {other(8, 2), ErrUnknown},
+		"another format, and short":           {[]byte("VMSTATE"), ErrUnknown},
+		"another kind of processor":           {arm, ErrUnknown},
+		"no kernel is running":                {stateOf(1, pageSize, stopped), ErrUnknown},
+		"nothing":                             {nil, ErrDamaged},
+		"half of the magic":                   {[]byte("virt"), ErrDamaged},
+		"no memory":                           {stateOf(1, 0, cpu), ErrDamaged},
+		"no processors":                       {stateOf(0, pageSize), ErrDamaged},
+		"a processor too few":                 {stateOf(2, pageSize, cpu), ErrDamaged},
+		"a processor without registers":       {stateOf(1, pageSize, message(9, entry)), ErrDamaged},
+		"a processor whose registers are cut": {stateOf(1, pageSize, message(4, sregs(200, cr3), 9, entry)), ErrDamaged},
+		"no field after the processors":       {append([]byte("virtax-s\x01\x00\x00\x00"), message(2, uint64(1), 3, uint64(pageSize), 4, cpu)...), ErrDamaged},
+	} {
+		_, err := machineOf(c.state)
+		if c.want == nil && err != nil || c.want != nil && !errors.Is(err, c.want) || errors.Is(err, ErrUnknown) && errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -163,6 +213,19 @@ func TestOpenRefusesMemoryWithGaps(t *testing.T) {
 	// In whatever order the parts come, they are all there.
 	if _, err := Open([]Region{part(8*pageSize, all-8*pageSize), part(0, 8*pageSize)}, state); !errors.Is(err, ErrUnknown) {
 		t.Errorf("all there, the last part first: %v", err)
+	}
+	// Two that have the same place, or one of nothing, are no list of parts, even if together they cover all there is.
+	for name, regions := range map[string][]Region{
+		"the same twice":              {part(0, all), part(0, all)},
+		"one page in two":             {part(0, 8*pageSize), part(7*pageSize, all-7*pageSize)},
+		"one inside another":          {part(0, all), part(4*pageSize, pageSize)},
+		"an empty one at the end":     {part(0, all), {all, 0, bytes.NewReader(nil)}},
+		"an empty one in the middle":  {part(0, all), {4 * pageSize, 0, bytes.NewReader(nil)}},
+		"one that ends before itself": {part(0, all), {all, 1<<64 - all + 1, bytes.NewReader(nil)}},
+	} {
+		if _, err := Open(regions, state); !errors.Is(err, ErrDamaged) || errors.Is(err, ErrUnknown) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

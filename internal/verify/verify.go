@@ -335,6 +335,15 @@ func (r *Report) shape(m *manifest) bool {
 		if len(p.Memory) == 0 {
 			wrong("%s has no memory", p.Label)
 		}
+		regions := slices.SortedFunc(slices.Values(p.Memory), func(a, b space) int { return cmp.Compare(a.At, b.At) })
+		for i, s := range regions {
+			if s.Size == 0 {
+				wrong("%s: a memory region is empty", p.Label)
+			}
+			if i > 0 && s.At-regions[i-1].At < regions[i-1].Size {
+				wrong("%s: two memory regions overlap", p.Label)
+			}
+		}
 		for _, s := range slices.Concat(p.Memory, p.Disks) {
 			if s.Size > mostBytes || s.At > mostBytes {
 				wrong("%s: %s has %d bytes at %d", p.Label, s.called(), s.Size, s.At)

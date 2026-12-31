@@ -142,8 +142,8 @@ reads just those.
 | Whose block it is | The ext4 filesystem on the point's disk, with its journal applied in memory |
 
 What Warmscene does not know, it does not name. A kernel that does not print, byte for byte, the line of a known build
-gets no process names at all, and the reason is printed. A damaged segment, a broken chain, or a point that does not
-hold all of its machine's memory is an error, never a shorter answer.
+gets no process names at all, and the reason is printed. A damaged segment, a broken chain, a processor state that is cut
+short, or a point that does not hold all of its machine's memory is an error, never a shorter answer.
 
 What the record says about a point is remembered in `/run/warmscene`, so that the next comparison does not read the
 whole record again. It is used only while the record's journal has named neither that point nor its disks since.

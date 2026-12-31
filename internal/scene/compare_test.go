@@ -115,8 +115,42 @@ func stateOf(memory uint64) []byte {
 	registers := make([]byte, 312)
 	registers[241] = 0x10 // the first page table is at 0x1000
 	entry := binary.AppendUvarint(append(binary.AppendUvarint([]byte{1 << 3}, 0xC0000082), 2<<3), 0xffffffff81000080)
-	out := binary.AppendUvarint([]byte("virtax-s\x01\x00\x00\x00\x18"), memory)
-	return append(out, field(4, append(field(4, registers), field(9, entry)...))...)
+	out := binary.AppendUvarint([]byte("virtax-s\x01\x00\x00\x00\x10\x01\x18"), memory) // one processor
+	out = append(out, field(4, append(field(4, registers), field(9, entry)...))...)
+	return append(append(append(out, field(5, []byte("chips"))...), field(6, []byte("serial"))...), 10<<3, 1)
+}
+
+// A processor state that is not all there is damage too, wherever it was cut. With the whole of it, and with one that is
+// in another format, there is only a kernel nobody knows, and the pages can be compared.
+func TestDamagedState(t *testing.T) {
+	w := machine(t, ext4test.Tiny(), ext4test.Tiny())
+	whole := stateOf(memoryBytes)
+	for name, state := range map[string][]byte{"whole": whole, "another format": []byte("no known state"), "a later version": append([]byte("virtax-s\x02"), whole[9:]...)} {
+		w.states["A"], w.states["B"] = whole, state
+		d, err := Compare(w, "A", "B")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if d.B.Kernel != nil || d.B.KernelReason == "" || len(d.Pages) != 1 {
+			t.Errorf("%s: %q, %d pages", name, d.B.KernelReason, len(d.Pages))
+		}
+		if _, _, err := Kernel(w, "B"); err == nil || errors.Is(err, guest.ErrDamaged) || !strings.Contains(err.Error(), d.B.KernelReason) {
+			t.Errorf("%s, and nothing to compare: %v", name, err)
+		}
+	}
+	for n := range len(whole) {
+		w.states["A"], w.states["B"] = whole, whole[:n]
+		if _, err := Compare(w, "A", "B"); !errors.Is(err, guest.ErrDamaged) {
+			t.Fatalf("the later one is cut to %d bytes: %v", n, err)
+		}
+		if _, _, err := Kernel(w, "B"); !errors.Is(err, guest.ErrDamaged) {
+			t.Fatalf("cut to %d bytes, and nothing to compare: %v", n, err)
+		}
+		w.states["A"], w.states["B"] = whole[:n], whole
+		if _, err := Compare(w, "A", "B"); !errors.Is(err, guest.ErrDamaged) {
+			t.Fatalf("the older one is cut to %d bytes: %v", n, err)
+		}
+	}
 }
 
 // A point that lost a part of its memory is damaged. It is no point of a machine with an unknown kernel.

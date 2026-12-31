@@ -3,6 +3,7 @@
 package evidence
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -251,6 +252,17 @@ func (m *Manifest) check() error {
 					return wrong("a layer of %s is not one of its files: %s", p.Label, name)
 				}
 			}
+		}
+		parts, end := slices.Clone(p.Memory), uint64(0)
+		slices.SortFunc(parts, func(a, b Region) int { return cmp.Compare(a.At, b.At) })
+		for _, r := range parts {
+			if r.Size == 0 {
+				return wrong("a memory region of %s is empty", p.Label)
+			}
+			if r.At < end {
+				return wrong("two memory regions of %s overlap", p.Label)
+			}
+			end = r.At + r.Size
 		}
 	}
 	for _, c := range m.Changes {

@@ -83,21 +83,33 @@ type Kernel struct {
 	image, descriptors map[uint32]bool // pages of the kernel's own code and data, and of its array of pages
 }
 
-// whole gives how much of the memory is there from its first byte on without a gap.
-func whole(regions []Region) uint64 {
-	var held uint64
+// whole gives how much of the memory is there from its first byte on without a gap. No region is empty, and no two have
+// the same place: it could not be said which of them has the bytes.
+func whole(regions []Region) (uint64, error) {
+	var held, reached uint64
 	for _, r := range slices.SortedFunc(slices.Values(regions), func(a, b Region) int { return cmp.Compare(a.At, b.At) }) {
-		if r.At > held {
-			break
+		if r.Size == 0 || r.At+r.Size < r.At {
+			return 0, fmt.Errorf("%w: a memory region at %d has %d bytes", ErrDamaged, r.At, r.Size)
 		}
-		held = max(held, r.At+r.Size)
+		if r.At < reached {
+			return 0, fmt.Errorf("%w: two of its memory regions overlap at %d", ErrDamaged, r.At)
+		}
+		reached = r.At + r.Size
+		if r.At == held {
+			held = reached
+		}
 	}
-	return held
+	return held, nil
 }
 
 // Open finds the kernel in a point's memory. It answers ErrUnknown unless the kernel there prints, byte for byte, the
-// line one of the known builds prints, and ErrIncomplete if a part of the memory is missing.
+// line one of the known builds prints. ErrDamaged and ErrIncomplete mean that the point is not whole: nothing is said about
+// its kernel then.
 func Open(regions []Region, state []byte) (*Kernel, error) {
+	held, err := whole(regions)
+	if err != nil {
+		return nil, err
+	}
 	of, err := machineOf(state)
 	if err != nil {
 		return nil, err
@@ -106,7 +118,7 @@ func Open(regions []Region, state []byte) (*Kernel, error) {
 	if err != nil {
 		return nil, err
 	}
-	if held := whole(regions); held < of.memory {
+	if held < of.memory {
 		return nil, fmt.Errorf("%w: %d bytes from the first on, of %d", ErrIncomplete, held, of.memory)
 	}
 	where := stretches(of.memory, of.growth)
