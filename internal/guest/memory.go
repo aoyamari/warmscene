@@ -187,7 +187,8 @@ type machine struct {
 }
 
 // machineOf reads a VMM state: a protobuf message after eight bytes of magic and four of version. One of another format
-// or for another kind of processor is unknown. One of this format that is not all there is damaged.
+// or for another kind of processor is unknown. One of this format that is not all there is damaged. If only a running
+// kernel is missing, that is unknown too, and the machine is given all the same: how much memory it had is known.
 func machineOf(state []byte) (*machine, error) {
 	const magic, version = "virtax-s", 1
 	if n := min(len(state), len(magic)); string(state[:n]) != magic[:n] {
@@ -266,7 +267,7 @@ func machineOf(state []byte) (*machine, error) {
 		return nil, errCut
 	}
 	if len(out.processors) == 0 {
-		return nil, fmt.Errorf("%w: none of its processors runs one", ErrUnknown)
+		return out, fmt.Errorf("%w: none of its processors runs one", ErrUnknown)
 	}
 	return out, nil
 }

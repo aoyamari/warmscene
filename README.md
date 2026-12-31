@@ -144,7 +144,8 @@ reads just those.
 
 What Warmscene does not know, it does not name. A kernel that does not print, byte for byte, the line of a known build
 gets no process names at all, and the reason is printed. A damaged segment, a broken chain, a processor state that is cut
-short, or a point that does not hold all of its machine's memory is an error, never a shorter answer.
+short, or a point that does not hold all of its machine's memory is an error, never a shorter answer, and `seal` does not
+seal such a point.
 
 What the record says about a point is remembered in `/run/warmscene`, so that the next comparison does not read the
 whole record again. It is used only while the record's journal has named neither that point nor its disks since.
@@ -272,10 +273,11 @@ at most, and refuses more. A page that several layers wrote counts once for each
 and there is no limit for all of them together. A damaged map in the pool can have it set aside a little more memory
 than the map has room for, before it is refused.
 
-**Two things it does not check.** The journal of the cluster's record, a file of the fjall database, has checksums.
+**What it does not check.** The journal of the cluster's record, a file of the fjall database, has checksums.
 Warmscene does not look at them when it decides whether a remembered answer is still good, so with a damaged journal it
 could use one that is out of date. And an `ACCEPTED` does not say that `diff` can read the folder: `verify` does not ask
-that the layers of a point begin with those of the point before. `diff` and `report` do, and refuse a folder without.
+that the layers of a point begin with those of the point before, or that its memory is as large as its processor state
+says. `diff` and `report` do, and refuse a folder without.
 
 **What stays behind when it is cut off.** Stopped with Ctrl-C, `seal` and `open` try to undo what they began. That is an
 attempt and no guarantee. `open` removes only what the cluster gave it the ID of. If an answer got lost, or the removing

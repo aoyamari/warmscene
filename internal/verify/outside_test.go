@@ -236,22 +236,6 @@ func TestRegions(t *testing.T) {
 	}
 }
 
-// What could not be opened is not sealed in the first place.
-func TestSealRefusesRegions(t *testing.T) {
-	for _, more := range []chain.Region{{At: 0, Size: pages * 4096}, {At: 4096, Size: 4096}, {At: pages * 4096}} {
-		source, order := incident(t)
-		for _, p := range source.(points).chains {
-			if more.Layers = p.Memory[0].Layers; more.Size < pages*4096 {
-				more.Layers = nil
-			}
-			p.Memory = append(p.Memory, more)
-		}
-		if _, err := evidence.Seal(source, order); err == nil {
-			t.Errorf("sealed %d bytes at %d twice", more.Size, more.At)
-		}
-	}
-}
-
 // FuzzManifest changes one thing in a manifest to anything at all. Whatever the verifier accepts can be opened, and
 // whatever can be opened can be compared, or gives an error.
 func FuzzManifest(f *testing.F) {

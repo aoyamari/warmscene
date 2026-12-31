@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/aoyamari/warmscene/internal/chain"
+	"github.com/aoyamari/warmscene/internal/guest"
 	"github.com/aoyamari/warmscene/internal/pool"
 	"github.com/aoyamari/warmscene/internal/scene"
 )
@@ -64,6 +67,16 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 	if !ok {
 		return nil, errors.New("these points are sealed already")
 	}
+	// A point alone is compared with nothing, so each is looked at by itself, and before anything is made of it.
+	states := map[string][]byte{}
+	for _, id := range slices.Sorted(maps.Keys(chains)) {
+		if states[id], err = opened.State(id); err != nil {
+			return nil, err
+		}
+		if err := whole(chains[id], states[id]); err != nil {
+			return nil, fmt.Errorf("point %s: %w", id, err)
+		}
+	}
 	order, err := chain.Order(chains)
 	if err != nil {
 		return nil, err
@@ -92,7 +105,7 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 		}
 	}
 
-	if err := d.copies(source, chains, order, o); err != nil {
+	if err := d.copies(source, chains, states, order, o); err != nil {
 		return nil, err
 	}
 	o.Say("copied %d layers, %.0f MiB", len(d.Manifest.Files)-len(order), float64(d.bytes())/(1<<20))
@@ -108,6 +121,9 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 		o.Say("%s to %s: %d pages and %d blocks changed", c.From, c.To, c.Pages, c.Blocks)
 	}
 
+	if err := d.Manifest.check(); err != nil { // what could not be opened again is not sealed
+		return nil, err
+	}
 	d.Manifest.Sealed = time.Now().UTC().Format(time.RFC3339)
 	b, err := json.MarshalIndent(d.Manifest, "", " ")
 	if err != nil {
@@ -131,6 +147,18 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 	}
 	done, d.Path = true, o.Folder
 	return d, settle(os.Open(filepath.Dir(filepath.Clean(o.Folder))))
+}
+
+// whole gives an error for a point that is damaged or not all there. That its kernel is not known is no reason not to seal it.
+func whole(p *chain.Point, state []byte) error {
+	var regions []guest.Region
+	for _, r := range p.Memory {
+		regions = append(regions, guest.Region{At: r.At, Size: r.Size})
+	}
+	if err := guest.Whole(regions, state); !errors.Is(err, guest.ErrUnknown) {
+		return err
+	}
+	return nil
 }
 
 // settle makes sure a folder's names are on the disk.
@@ -198,7 +226,7 @@ func (d *Dir) add(name, layer string, fill func(io.Writer) error) error {
 }
 
 // copies writes the layers and the processor states, and lists the points by the files they are in now.
-func (d *Dir) copies(from copier, chains map[string]*chain.Point, order []string, o Order) error {
+func (d *Dir) copies(from copier, chains map[string]*chain.Point, states map[string][]byte, order []string, o Order) error {
 	type job struct {
 		kind       pool.Kind
 		name, file string
@@ -227,11 +255,7 @@ func (d *Dir) copies(from copier, chains map[string]*chain.Point, order []string
 			p.Disks = append(p.Disks, Disk{Name: x.Name, Size: x.Size, Layers: place(pool.Disk, x.Layers)})
 		}
 		d.Manifest.Points = append(d.Manifest.Points, p)
-		state, err := from.State(id)
-		if err != nil {
-			return err
-		}
-		if err := d.add(p.State, "", func(w io.Writer) error { _, err := w.Write(state); return err }); err != nil {
+		if err := d.add(p.State, "", func(w io.Writer) error { _, err := w.Write(states[id]); return err }); err != nil {
 			return err
 		}
 	}

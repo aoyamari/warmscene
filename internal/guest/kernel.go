@@ -102,24 +102,36 @@ func whole(regions []Region) (uint64, error) {
 	return held, nil
 }
 
-// Open finds the kernel in a point's memory. It answers ErrUnknown unless the kernel there prints, byte for byte, the
-// line one of the known builds prints. ErrDamaged and ErrIncomplete mean that the point is not whole: nothing is said about
-// its kernel then.
-func Open(regions []Region, state []byte) (*Kernel, error) {
+// Whole says if a point is all there: ErrDamaged or ErrIncomplete if it is not, and ErrUnknown if nobody can tell or no
+// kernel runs in it. It reads none of the memory.
+func Whole(regions []Region, state []byte) error {
+	_, err := wholeMachine(regions, state)
+	return err
+}
+
+func wholeMachine(regions []Region, state []byte) (*machine, error) {
 	held, err := whole(regions)
 	if err != nil {
 		return nil, err
 	}
 	of, err := machineOf(state)
+	if of != nil && held < of.memory { // that no kernel runs is no reason to let this pass
+		return nil, fmt.Errorf("%w: %d bytes from the first on, of %d", ErrIncomplete, held, of.memory)
+	}
+	return of, err
+}
+
+// Open finds the kernel in a point's memory. It answers ErrUnknown unless the kernel there prints, byte for byte, the
+// line one of the known builds prints. ErrDamaged and ErrIncomplete mean that the point is not whole: nothing is said about
+// its kernel then.
+func Open(regions []Region, state []byte) (*Kernel, error) {
+	of, err := wholeMachine(regions, state)
 	if err != nil {
 		return nil, err
 	}
 	known, err := layouts()
 	if err != nil {
 		return nil, err
-	}
-	if held < of.memory {
-		return nil, fmt.Errorf("%w: %d bytes from the first on, of %d", ErrIncomplete, held, of.memory)
 	}
 	where := stretches(of.memory, of.growth)
 	for _, l := range known {

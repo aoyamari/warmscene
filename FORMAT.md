@@ -38,9 +38,12 @@ this before it looks at what the files hold, and stops if it is not so.
 | `files` | by name: `size`, `sha256`, and for a layer `layer`, virtax's own name of it |
 
 Labels and IDs are not empty, and no two points share one. Every point has at least one memory region, and no region is empty or
-overlaps another of the same point. A `state` is one of
-the `files` in `points/`, each of the `layers` is one of those in `layers/`, and the `file` of a comparison is one of
-those in `changes/`. A manifest that says anything else was not written by `seal`, and is refused.
+overlaps another of the same point. A `state` is one of the `files` in `points/`, each of the `layers` is one of those in
+`layers/`, and the `file` of a comparison is one of those in `changes/`. A manifest that says anything else was not
+written by `seal`, and is refused.
+
+If the format of a point's `state` is known and says how much memory the machine had, the regions have all of it, from the
+first byte on. `seal` checks that. `verify` does not read what is in a `state`.
 
 `at` in a memory region, and every address of memory below, is a place in the memory *as virtax keeps it*: one byte
 after another from 0 to the size of the memory. The guest sees the first 3 GiB at the same addresses and the rest from

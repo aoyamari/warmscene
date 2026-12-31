@@ -13,6 +13,7 @@ import (
 	"github.com/aoyamari/warmscene/internal/chain"
 	"github.com/aoyamari/warmscene/internal/ext4test"
 	"github.com/aoyamari/warmscene/internal/guest"
+	"github.com/aoyamari/warmscene/internal/guesttest"
 	"github.com/aoyamari/warmscene/internal/pool"
 )
 
@@ -188,6 +189,22 @@ func TestCompareRefusesMemoryThatIsNotAllThere(t *testing.T) {
 	}
 	if _, _, err := Kernel(w, "B"); !errors.Is(err, guest.ErrIncomplete) {
 		t.Errorf("a page is missing, and nothing to compare: %v", err)
+	}
+
+	// Nor is it one of a machine that had not started: that its processor runs no kernel does not make it whole.
+	w.states["A"], w.states["B"] = guesttest.State(memoryBytes, false), guesttest.State(memoryBytes, false)
+	if d, err := Compare(w, "A", "B"); err != nil || d.B.KernelReason == "" || len(d.Pages) != 1 {
+		t.Fatalf("no kernel runs, with all of it: %v", err)
+	}
+	for _, short := range []string{"A", "B"} {
+		w.states["A"], w.states["B"] = guesttest.State(memoryBytes, false), guesttest.State(memoryBytes, false)
+		w.states[short] = guesttest.State(memoryBytes+pool.PageSize, false)
+		if _, err := Compare(w, "A", "B"); !errors.Is(err, guest.ErrIncomplete) {
+			t.Errorf("no kernel runs, and a page of %s is missing: %v", short, err)
+		}
+		if _, _, err := Kernel(w, short); !errors.Is(err, guest.ErrIncomplete) {
+			t.Errorf("no kernel runs, a page of %s is missing, and nothing to compare: %v", short, err)
+		}
 	}
 }
 
