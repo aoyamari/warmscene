@@ -9,3 +9,8 @@ api-key
 cluster.toml
 /evidence/
 build-reader.*/
+incident/
+report.html
+copy.html
+*.mp4
+*.log

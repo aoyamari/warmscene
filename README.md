@@ -1,5 +1,7 @@
 # Warmscene
 
+Demo video (2:45): https://youtu.be/Sis-vat6yDU
+
 **See what an incident changed inside a virtax machine, page by page, and step back into any moment of it.**
 
 Something is wrong with a machine that has to keep running. Rebooting it destroys the evidence, and logging in changes
@@ -173,7 +175,8 @@ runs of commit `932b9b6`, and the speed of the disk was checked before each one:
 | Any later one of the same points | 2.2 to 2.7 s | 13.6 to 14.5 s |
 | The version of 29 December, on the same points | 9.1 to 9.6 s | 22.7 to 23.6 s |
 
-All of them gave the same pages with the same hashes.
+In these runs, all of them gave the same pages with the same hashes. That is a result of the runs in this table, not a
+guarantee that two versions of Warmscene always give the same output.
 
 **Time to seal** three points, captured 30 seconds apart, in four runs, three of them with an earlier build. The disk
 was not checked before these. Copying the layers takes longer on a slower one.
