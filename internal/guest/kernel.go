@@ -539,7 +539,15 @@ type Cached struct {
 	Mode   uint16
 
 	inode uint64
+	super uint64
 	space uint64
+}
+
+// Had reports whether this kernel already had a file in memory that a kernel of a later point has. A file stays in its
+// place for as long as it is in memory. So it is the same one if that place has the same number and the same filesystem.
+// If in doubt it is taken for the same: the place of a file that was removed keeps both until something else is there.
+func (k *Kernel) Had(c *Cached) bool {
+	return k.pointer(c.inode, "inode.i_ino") == c.Number && k.pointer(c.inode, "inode.i_sb") == c.super
 }
 
 // What says what a page was.
@@ -633,6 +641,7 @@ func (k *Kernel) cached(head, inside uint64) *Cached {
 		Links:      k.u32(k.field(inode, "inode.i_nlink")),
 		Mode:       uint16(k.u32(k.field(inode, "inode.i_mode"))),
 		inode:      inode,
+		super:      super,
 		space:      space,
 	}
 	if c.Filesystem == "" {

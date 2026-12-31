@@ -84,6 +84,38 @@ func TestPhysical(t *testing.T) {
 	}
 }
 
+// A file is the one the older point had if its inode is in the same place, with the same number and filesystem.
+func TestHad(t *testing.T) {
+	known, err := layouts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inode, number, super = 0xffff888000403100, 77, 0xffff888000405000
+	regions := tables()
+	low := make([]byte, regions[0].Size)
+	if _, err := regions[0].ReadAt(low, 0); err != nil {
+		t.Fatal(err)
+	}
+	le.PutUint64(low[5*pageSize+0x100+known[0].of("inode.i_ino"):], number)
+	le.PutUint64(low[5*pageSize+0x100+known[0].of("inode.i_sb"):], super)
+	regions[0].ReaderAt = bytes.NewReader(low)
+	k := &Kernel{layout: known[0], memory: memory{regions: regions, stretches: stretches(3<<30+pageSize, 0), pages: map[uint64][]byte{}, root: pageSize}}
+	for name, c := range map[string]struct {
+		file Cached
+		want bool
+	}{
+		"the same":           {Cached{inode: inode, Number: number, super: super}, true},
+		"another number":     {Cached{inode: inode, Number: number + 1, super: super}, false},
+		"another filesystem": {Cached{inode: inode, Number: number, super: super + 8}, false},
+		"another place":      {Cached{inode: inode + 0x400, Number: number, super: super}, false},
+		"no memory there":    {Cached{inode: 0xffff888000405100, Number: number, super: super}, false},
+	} {
+		if got := k.Had(&c.file); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 func message(parts ...any) []byte {
 	var out []byte
 	for i := 0; i < len(parts); i += 2 {

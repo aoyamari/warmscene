@@ -241,6 +241,7 @@ type Page struct {
 	pool.Change        // At is its place in the machine's memory as the point keeps it
 	Address     uint64 // where the guest sees it, in its physical memory
 	Was, Now    guest.Page
+	Had         bool // the file it is of now was in the older point's memory already
 }
 
 // Block is a block of a disk whose bytes changed.
@@ -327,6 +328,7 @@ func compare(store Store, a, b *Moment, timer *Timer) (*Diff, error) {
 		x := Page{Change: c}
 		x.Was, _ = a.what(c.At)
 		x.Now, x.Address = b.what(c.At)
+		x.Had = x.Now.File != nil && a.Kernel != nil && a.Kernel.Had(x.Now.File)
 		d.Pages = append(d.Pages, x)
 	}
 	for i := range d.Pages {

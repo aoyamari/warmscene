@@ -31,7 +31,7 @@ type Row struct {
 
 	Paths      []string `json:"paths,omitempty"`
 	Disk       string   `json:"disk,omitempty"`
-	OnlyMemory bool     `json:"onlyInMemory,omitempty"` // written, and not on the disk yet or not ever
+	OnlyMemory bool     `json:"onlyInMemory,omitempty"` // the later point's disk has no such file, or there is no disk for it
 	Holders    []string `json:"holders,omitempty"`      // who has it open
 
 	Usual      int  `json:"usual,omitempty"` // how many of its pages changed in the quiet pair
@@ -145,6 +145,7 @@ type fileState struct{ before, after *ext4.Inode }
 type files struct {
 	byID   map[fileID]*fileState
 	byPath []map[string]fileID // one map a disk, for the point after
+	before []map[string]bool   // the same for the point before, or nothing if its filesystem could not be read
 	blocks map[fileID]int      // changed blocks of its contents
 }
 
@@ -154,7 +155,15 @@ func (s *summary) files() *files {
 	f := &files{byID: map[fileID]*fileState{}, blocks: map[fileID]int{}}
 	for i, dd := range s.Disks {
 		paths := map[string]fileID{}
-		f.byPath = append(f.byPath, paths)
+		f.byPath, f.before = append(f.byPath, paths), append(f.before, nil)
+		if dd.before.FS != nil {
+			f.before[i] = map[string]bool{}
+			for _, n := range dd.before.FS.Files() {
+				for _, p := range n.Paths {
+					f.before[i][at(dd.before.Mount, p)] = true
+				}
+			}
+		}
 		if dd.after.FS == nil {
 			continue
 		}
@@ -312,6 +321,25 @@ func paths(c *guest.Cached) []string {
 	return []string{c.Path}
 }
 
+// inMemory are the filesystems that have no disk. All there is of their files is in memory, always.
+var inMemory = map[string]bool{"tmpfs": true, "ramfs": true, "devtmpfs": true, "hugetlbfs": true}
+
+// absent reports whether a file with a page in memory was not there at the older point, for certain. It was not in the
+// memory of that moment, and not on its disk either: so both must be known, and a disk that has the name or the number
+// for some file leaves it open.
+func (s *summary) absent(p Page, f *files, disk int) bool {
+	c := p.Now.File
+	if s.A.Kernel == nil || p.Had || p.Was.File != nil && p.Was.File.Path == c.Path {
+		return false
+	}
+	if disk < 0 {
+		return inMemory[c.Filesystem]
+	}
+	fs := s.Disks[disk].before.FS
+	return fs != nil && !f.before[disk][c.Path] && fs.Files()[uint32(c.Number)] == nil
+}
+
+// cached gives the row of a page of a file. The file is new only if every page of it that changed says so.
 func (s *summary) cached(p Page, f *files) *Row {
 	c := p.Now.File
 	name := c.Path
@@ -325,25 +353,30 @@ func (s *summary) cached(p Page, f *files) *Row {
 		id, ok := f.byPath[i][c.Path]
 		st := f.byID[id]
 		if ok && (c.Dirty || f.blocks[id] > 0 || (st.before == nil && s.Disks[i].before.FS != nil)) {
-			return s.holders(s.fileRow(id, st), c)
+			r := s.fileRow(id, st)
+			if r.Status == "new" && p.Had { // the older point had it, and had not written it to the disk yet
+				r.Status = "changed"
+			}
+			return s.holders(r, c)
 		}
-		if !ok && c.Dirty { // written so lately that not even its name is on the disk
-			return s.holders(s.row("cached "+c.Path, func(r *Row) {
-				r.Kind, r.Name, r.Paths, r.Status, r.Disk, r.OnlyMemory = "file", name, paths(c), "new", s.Disks[i].Name, true
-			}), c)
+		if !ok && c.Dirty { // written so lately that not even its name is on the disk, or nobody can read the disk
+			r := s.row("cached "+c.Path, func(r *Row) {
+				r.Kind, r.Name, r.Paths, r.Status, r.Disk, r.OnlyMemory = "file", name, paths(c), "new", s.Disks[i].Name, s.Disks[i].after.FS != nil
+			})
+			if !s.absent(p, f, i) {
+				r.Status = "changed"
+			}
+			return s.holders(r, c)
 		}
 		return s.row("file read", func(r *Row) { r.Kind, r.Name, r.Status = "file", "files read from the disks", "read" })
 	}
 	r := s.row("cached "+c.Filesystem+" "+c.Path, func(r *Row) {
-		r.Kind, r.Name, r.Paths, r.Status, r.OnlyMemory = "file", name, paths(c), "changed", true
+		r.Kind, r.Name, r.Paths, r.Status, r.OnlyMemory = "file", name, paths(c), "new", inMemory[c.Filesystem]
 		if c.Deleted {
 			r.Name += " (deleted)"
 		}
-		if p.Was.File == nil || p.Was.File.Path != c.Path {
-			r.Status = "new"
-		}
 	})
-	if p.Was.File != nil && p.Was.File.Path == c.Path {
+	if !s.absent(p, f, -1) {
 		r.Status = "changed"
 	}
 	return s.holders(r, c)
