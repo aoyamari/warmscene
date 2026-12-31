@@ -82,37 +82,75 @@ type File struct {
 	Layer  string `json:"layer,omitempty"` // virtax's name of the layer this is a copy of
 }
 
-// Dir is a sealed folder, open for reading. It is a scene.Source.
+// Dir is a sealed folder, open for reading. It is a scene.Source. Its files are opened once, when the folder is, and what
+// is read later is held against the sums of then.
 type Dir struct {
 	Path     string
 	Manifest *Manifest
 	Seal     string
 
-	ctx context.Context // while it is being made
+	root *os.Root
+	lock sync.Mutex // of the files here and in the manifest, while it is being made
+	kept map[string]*kept
+	ctx  context.Context // while it is being made
 }
 
 // Open opens a sealed folder and checks every file against the manifest. It does not know if the manifest itself is
 // the one that was sealed: compare Seal, or use the verify command.
 //
-// Evidence can come from someone else, and is often read by root on a worker. So a folder with anything in it but plain
-// files and folders is refused, and so is a manifest that names a file anywhere but in the part of the folder it
-// belongs in.
+// Evidence can come from someone else, and is often read by root on a worker. So a folder with anything in it but the
+// plain files the manifest lists is refused, and so is a manifest that names a file anywhere but in the part of the
+// folder it belongs in. Nothing is hashed, let alone used, before all of that is in order.
 func Open(path string) (*Dir, error) {
-	d := &Dir{Path: path, Manifest: &Manifest{}}
-	b, err := d.read(manifestName)
+	root, err := os.OpenRoot(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not sealed evidence: %w", path, err)
 	}
+	d := &Dir{Path: path, Manifest: &Manifest{}, root: root, kept: map[string]*kept{}}
+	if err := d.open(); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *Dir) open() error {
+	f, err := plain(d.root, manifestName)
+	if err != nil {
+		return fmt.Errorf("%s is not sealed evidence: %w", d.Path, err)
+	}
+	b, err := io.ReadAll(f)
+	f.Close()
+	if err != nil {
+		return err
+	}
 	d.Seal = sum(b)
 	if err := json.Unmarshal(b, d.Manifest); err != nil || d.Manifest.Format != Format {
-		return nil, fmt.Errorf("%s is not evidence of the format %s", path, Format)
+		return fmt.Errorf("%s is not evidence of the format %s", d.Path, Format)
 	}
-	if err := errors.Join(d.plain(), d.Manifest.check()); err != nil {
-		return nil, err
+	if err := d.Manifest.check(); err != nil {
+		return err
+	}
+	if err := d.inventory(); err != nil {
+		return err
 	}
 	names := make([]string, 0, len(d.Manifest.Files))
 	for name := range d.Manifest.Files {
 		names = append(names, name)
+	}
+	slices.Sort(names)
+	opened := make([]*os.File, len(names))
+	defer func() {
+		for i, f := range opened {
+			if f != nil && d.kept[names[i]] == nil {
+				f.Close()
+			}
+		}
+	}()
+	for i, name := range names {
+		if opened[i], err = plain(d.root, name); err != nil {
+			return err
+		}
 	}
 	var (
 		wait sync.WaitGroup
@@ -123,58 +161,54 @@ func Open(path string) (*Dir, error) {
 		wait.Go(func() {
 			slot <- struct{}{}
 			defer func() { <-slot }()
-			errs[i] = d.check(name)
+			k, err := keep(name, opened[i])
+			if want := d.Manifest.Files[name]; err == nil && (k.size != want.Size || k.hash != want.SHA256) {
+				err = fmt.Errorf("the evidence was changed: %s is not the file that was sealed", name)
+			}
+			if errs[i] = err; err == nil {
+				d.lock.Lock()
+				d.kept[name] = k
+				d.lock.Unlock()
+			}
 		})
 	}
 	wait.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return d, nil
+	return errors.Join(errs...)
 }
 
-// open opens a file of the folder, and nothing that a name or a link says is somewhere else.
-func (d *Dir) open(name string) (*os.File, error) {
-	if !fs.ValidPath(name) {
-		return nil, fmt.Errorf("the evidence names a file outside its folder: %s", name)
-	}
-	root, err := os.OpenRoot(d.Path)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a plain file", name)
-	}
-	return root.Open(name)
-}
-
-func (d *Dir) read(name string) ([]byte, error) {
-	f, err := d.open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(f)
-}
-
-// plain refuses links, and anything else that is not a file or a folder, wherever in the evidence it is.
-func (d *Dir) plain() error {
-	root, err := os.OpenRoot(d.Path)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	return fs.WalkDir(root.FS(), ".", func(name string, e fs.DirEntry, err error) error {
-		if err == nil && !e.IsDir() && !e.Type().IsRegular() {
-			err = fmt.Errorf("the evidence was changed: %s is not a plain file", name)
+// inventory refuses a folder that has anything in it but the plain files of the manifest, or not all of them.
+func (d *Dir) inventory() error {
+	found := map[string]bool{}
+	err := fs.WalkDir(d.root.FS(), ".", func(name string, e fs.DirEntry, err error) error {
+		switch {
+		case err != nil || e.IsDir():
+			return err
+		case !e.Type().IsRegular():
+			return fmt.Errorf("the evidence was changed: %s is not a plain file", name)
+		case name != manifestName && d.Manifest.Files[name] == nil:
+			return fmt.Errorf("the evidence was changed: %s was not sealed", name)
 		}
-		return err
+		found[name] = true
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for name := range d.Manifest.Files {
+		if !found[name] {
+			return fmt.Errorf("the evidence was changed: %s is missing", name)
+		}
+	}
+	return nil
+}
+
+// Close closes the folder and its files. Nothing can be read from its points after that.
+func (d *Dir) Close() error {
+	errs := []error{d.root.Close()}
+	for _, k := range d.kept {
+		errs = append(errs, k.file.Close())
+	}
+	return errors.Join(errs...)
 }
 
 // check holds what the manifest says against what a sealed one can say, so that nothing after it needs to.
@@ -230,23 +264,6 @@ func (m *Manifest) check() error {
 // mostBytes is far more than any memory or disk has. Sums of two sizes below it are never too large for a number.
 const mostBytes = 1 << 60
 
-func (d *Dir) check(name string) error {
-	f, err := d.open(name)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return err
-	}
-	if want := d.Manifest.Files[name]; n != want.Size || hex.EncodeToString(h.Sum(nil)) != want.SHA256 {
-		return fmt.Errorf("the evidence was changed: %s is not the file that was sealed", name)
-	}
-	return nil
-}
-
 // Find gives the ID of a point from its label, its ID or its name.
 func (d *Dir) Find(what string) (string, error) {
 	var found []string
@@ -270,7 +287,11 @@ type store struct {
 func (s *store) State(id string) ([]byte, error) {
 	for _, p := range s.dir.Manifest.Points {
 		if p.ID == id {
-			return s.dir.read(p.State)
+			k, err := s.dir.file(p.State)
+			if err != nil {
+				return nil, err
+			}
+			return k.all()
 		}
 	}
 	return nil, fmt.Errorf("the evidence has no point %s", id)
@@ -297,7 +318,17 @@ func (d *Dir) Points(ids []string, _ *scene.Timer) (map[string]*chain.Point, sce
 			return nil, nil, fmt.Errorf("the evidence has no point %s", id)
 		}
 	}
-	return out, &store{dir: d, Copies: pool.Copies{File: d.open}}, nil
+	file := func(name string) (pool.File, error) { return d.file(name) }
+	return out, &store{dir: d, Copies: pool.Copies{File: file}}, nil
+}
+
+func (d *Dir) file(name string) (*kept, error) {
+	d.lock.Lock()
+	defer d.lock.Unlock()
+	if k := d.kept[name]; k != nil {
+		return k, nil
+	}
+	return nil, fmt.Errorf("the evidence has no file %s", name)
 }
 
 func sum(b []byte) string {

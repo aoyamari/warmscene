@@ -107,6 +107,7 @@ The folder holds all of the machine's memory, and with it every secret that was 
 		}
 		return keep(err)
 	}
+	defer d.Close()
 	say("sealed %d points in %s", len(d.Manifest.Points), folder)
 	for _, p := range d.Manifest.Points {
 		fmt.Fprintf(stdout, "%s  %s  %s\n", p.Label, p.ID, p.Captured)

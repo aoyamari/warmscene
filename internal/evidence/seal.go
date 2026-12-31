@@ -3,12 +3,9 @@ package evidence
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -76,15 +73,21 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 	if err := os.Mkdir(making, 0o700); err != nil {
 		return nil, err
 	}
-	d := &Dir{Path: making, ctx: o.Context, Manifest: &Manifest{Format: Format, Machine: o.Machine, Why: o.Why, Points: []Point{}, Changes: []Changed{}, Files: map[string]*File{}}}
+	root, err := os.OpenRoot(making)
+	if err != nil {
+		os.Remove(making)
+		return nil, err
+	}
+	d := &Dir{Path: making, root: root, kept: map[string]*kept{}, ctx: o.Context, Manifest: &Manifest{Format: Format, Machine: o.Machine, Why: o.Why, Points: []Point{}, Changes: []Changed{}, Files: map[string]*File{}}}
 	done := false
 	defer func() {
 		if !done {
+			d.Close()
 			os.RemoveAll(making)
 		}
 	}()
 	for _, sub := range []string{"layers", "points", "changes"} {
-		if err := os.Mkdir(filepath.Join(making, sub), 0o700); err != nil {
+		if err := root.Mkdir(sub, 0o700); err != nil {
 			return nil, err
 		}
 	}
@@ -110,12 +113,16 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := d.write(manifestName, func(w io.Writer) error { _, err := w.Write(append(b, '\n')); return err }); err != nil {
+	k, err := d.write(manifestName, func(w io.Writer) error { _, err := w.Write(append(b, '\n')); return err })
+	if err != nil {
 		return nil, err
 	}
-	d.Seal = sum(append(b, '\n'))
+	d.Seal = k.hash
+	if err := k.file.Close(); err != nil {
+		return nil, err
+	}
 	for _, sub := range []string{"layers", "points", "changes", "."} {
-		if err := settle(filepath.Join(making, sub)); err != nil {
+		if err := settle(root.Open(sub)); err != nil {
 			return nil, err
 		}
 	}
@@ -123,12 +130,11 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 		return nil, err
 	}
 	done, d.Path = true, o.Folder
-	return d, settle(filepath.Dir(filepath.Clean(o.Folder)))
+	return d, settle(os.Open(filepath.Dir(filepath.Clean(o.Folder))))
 }
 
 // settle makes sure a folder's names are on the disk.
-func settle(path string) error {
-	f, err := os.Open(path)
+func settle(f *os.File, err error) error {
 	if err != nil {
 		return err
 	}
@@ -143,40 +149,52 @@ func (d *Dir) bytes() (n int64) {
 	return n
 }
 
-// counted hashes and counts what goes through it.
-type counted struct {
-	ctx context.Context
-	to  io.Writer
-	h   hash.Hash
-	n   int64
+// watched hashes what goes through it, and lets nothing through once the sealing is to stop.
+type watched struct {
+	ctx   context.Context
+	to    io.Writer
+	tally *tally
 }
 
-func (c *counted) Write(b []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
+func (w *watched) Write(b []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
 		return 0, err
 	}
-	n, err := c.to.Write(b)
-	c.h.Write(b[:n])
-	c.n += int64(n)
+	n, err := w.to.Write(b)
+	w.tally.Write(b[:n])
 	return n, err
 }
 
-// write makes one new file and gives its size and hash.
-func (d *Dir) write(name string, fill func(io.Writer) error) (*File, error) {
-	f, err := os.OpenFile(filepath.Join(d.Path, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+// write makes one new file. It stays open: what is read back from it has to be what was written.
+func (d *Dir) write(name string, fill func(io.Writer) error) (*kept, error) {
+	f, err := d.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	c := &counted{ctx: d.ctx, to: f, h: sha256.New()}
-	w := bufio.NewWriterSize(c, 1<<20)
-	if err := fill(w); err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+	t := newTally()
+	w := bufio.NewWriterSize(&watched{ctx: d.ctx, to: f, tally: t}, 1<<20)
+	if err = fill(w); err != nil {
+		err = fmt.Errorf("%s: %w", name, err)
+	} else {
+		err = errors.Join(w.Flush(), f.Sync())
 	}
-	if err := errors.Join(w.Flush(), f.Sync()); err != nil {
+	if err != nil {
+		f.Close()
 		return nil, err
 	}
-	return &File{Size: c.n, SHA256: hex.EncodeToString(c.h.Sum(nil))}, nil
+	return t.keep(name, f), nil
+}
+
+// add writes a file and lists it. Layers have their own name in virtax too.
+func (d *Dir) add(name, layer string, fill func(io.Writer) error) error {
+	k, err := d.write(name, fill)
+	if err != nil {
+		return err
+	}
+	d.lock.Lock()
+	defer d.lock.Unlock()
+	d.kept[name], d.Manifest.Files[name] = k, &File{Size: k.size, SHA256: k.hash, Layer: layer}
+	return nil
 }
 
 // copies writes the layers and the processor states, and lists the points by the files they are in now.
@@ -213,11 +231,9 @@ func (d *Dir) copies(from copier, chains map[string]*chain.Point, order []string
 		if err != nil {
 			return err
 		}
-		f, err := d.write(p.State, func(w io.Writer) error { _, err := w.Write(state); return err })
-		if err != nil {
+		if err := d.add(p.State, "", func(w io.Writer) error { _, err := w.Write(state); return err }); err != nil {
 			return err
 		}
-		d.Manifest.Files[p.State] = f
 	}
 	var need uint64
 	for _, j := range jobs {
@@ -236,7 +252,6 @@ func (d *Dir) copies(from copier, chains map[string]*chain.Point, order []string
 	}
 	var (
 		wait sync.WaitGroup
-		lock sync.Mutex
 		errs = make([]error, len(jobs))
 		slot = make(chan struct{}, 3)
 	)
@@ -244,14 +259,7 @@ func (d *Dir) copies(from copier, chains map[string]*chain.Point, order []string
 		wait.Go(func() {
 			slot <- struct{}{}
 			defer func() { <-slot }()
-			f, err := d.write(j.file, func(w io.Writer) error { return from.Copy(j.kind, j.name, w) })
-			if errs[i] = err; err != nil {
-				return
-			}
-			f.Layer = j.name
-			lock.Lock()
-			d.Manifest.Files[j.file] = f
-			lock.Unlock()
+			errs[i] = d.add(j.file, j.name, func(w io.Writer) error { return from.Copy(j.kind, j.name, w) })
 		})
 	}
 	wait.Wait()
@@ -312,11 +320,9 @@ func (d *Dir) compare(i int) error {
 	for _, x := range diff.Disks {
 		c.Blocks += len(x.Blocks)
 	}
-	f, err := d.write(c.File, func(w io.Writer) error { return json.NewEncoder(w).Encode(scene.Record(diff)) })
-	if err != nil {
+	if err := d.add(c.File, "", func(w io.Writer) error { return json.NewEncoder(w).Encode(scene.Record(diff)) }); err != nil {
 		return err
 	}
-	d.Manifest.Files[c.File] = f
 	d.Manifest.Changes = append(d.Manifest.Changes, c)
 	return nil
 }

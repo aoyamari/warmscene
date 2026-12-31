@@ -22,6 +22,7 @@ The page has the names of programs and files in it, and none of what was in the 
 	if err != nil {
 		return err
 	}
+	defer d.Close()
 	labels := map[string]string{}
 	for _, p := range d.Manifest.Points {
 		labels[p.ID] = p.Label

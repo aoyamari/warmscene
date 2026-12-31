@@ -14,12 +14,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 const (
@@ -99,48 +101,63 @@ func (r *Report) problem(format string, a ...any) {
 // says each point has; and comparing the points page by page gives exactly the changes that were sealed.
 func Folder(path, seal string) *Report {
 	r := &Report{}
-	// Whatever is opened from here on is opened in this folder. A name or a link that leads out of it is an error.
+	if e := r.open(path, seal); e != nil {
+		defer e.close()
+		r.contents(e)
+	}
+	return r
+}
+
+// evidence is a folder in which every file is the one in the manifest, and is open.
+type evidence struct {
+	manifest
+	files map[string]*file
+}
+
+func (e *evidence) close() {
+	for _, f := range e.files {
+		f.from.Close()
+	}
+}
+
+// open takes the first two steps, and gives nothing if there is no use in the others. Every file is opened once, in the
+// one folder there was at the start: a name or a link that leads out of it is an error.
+func (r *Report) open(path, seal string) *evidence {
 	root, err := os.OpenRoot(path)
 	if err != nil {
 		r.problem("the folder cannot be read: %v", err)
-		return r
+		return nil
 	}
 	defer root.Close()
-	raw, err := plainFile(root, "manifest.json")
+	first, err := plainFile(root, "manifest.json")
 	if err != nil {
 		r.problem("the manifest cannot be read: %v", err)
-		return r
+		return nil
+	}
+	raw, err := io.ReadAll(first)
+	first.Close()
+	if err != nil {
+		r.problem("the manifest cannot be read: %v", err)
+		return nil
 	}
 	r.Seal = hash(raw)
 	if !strings.EqualFold(strings.TrimSpace(seal), r.Seal) {
 		r.problem("the seal is of another manifest")
 	}
-	var m manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
+	e := &evidence{files: map[string]*file{}}
+	if err := json.Unmarshal(raw, &e.manifest); err != nil {
 		r.problem("the manifest cannot be read: %v", err)
-		return r
+		return nil
 	}
-	if m.Format != format {
-		r.problem("the format is %q and not %q", m.Format, format)
-		return r
+	if e.Format != format {
+		r.problem("the format is %q and not %q", e.Format, format)
+		return nil
 	}
-	found := r.files(root, &m)
-	if r.shape(&m, found) {
-		r.contents(root, &m)
+	if !r.inventory(root, e) || !r.hashes(e) || !r.shape(&e.manifest) {
+		e.close()
+		return nil
 	}
-	return r
-}
-
-// plainFile reads a file that is one, and not a link or a pipe.
-func plainFile(root *os.Root, name string) ([]byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a plain file", name)
-	}
-	return root.ReadFile(name)
+	return e
 }
 
 func hash(b []byte) string {
@@ -148,67 +165,152 @@ func hash(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// files checks that the plain files of the folder are the ones in the manifest, and gives the names of those there are.
-func (r *Report) files(root *os.Root, m *manifest) map[string]bool {
+// plainFile opens a file that is one: no link, no pipe, and not one that has another name somewhere else, through which
+// it could be written to.
+func plainFile(root *os.Root, name string) (*os.File, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0) // a pipe would wait for someone to write to it
+	if err != nil {
+		return nil, err
+	}
+	// Asked of the open file: what the name is of can be another file by now.
+	is, err := f.Stat()
+	if err == nil && is.Mode().IsRegular() {
+		if s, ok := is.Sys().(*syscall.Stat_t); !ok || uint64(s.Nlink) > 1 {
+			err = fmt.Errorf("%s is a hard link", name)
+		}
+	}
+	var there fs.FileInfo
+	if err == nil {
+		there, err = root.Lstat(name)
+	}
+	if err == nil && !(is.Mode().IsRegular() && os.SameFile(is, there)) {
+		err = fmt.Errorf("%s is not a plain file", name)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// inventory opens the files of the manifest, if they are the files of the folder and all of them are plain ones.
+func (r *Report) inventory(root *os.Root, e *evidence) bool {
+	good := true
+	wrong := func(format string, a ...any) {
+		good = false
+		r.problem(format, a...)
+	}
 	found := map[string]bool{}
-	err := fs.WalkDir(root.FS(), ".", func(name string, e fs.DirEntry, err error) error {
+	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
-		case e.IsDir():
-		case !e.Type().IsRegular():
-			r.problem("%s is not a plain file", name)
+		case d.IsDir():
+		case !d.Type().IsRegular():
+			wrong("%s is not a plain file", name)
 		case name != "manifest.json":
 			found[name] = true
 		}
 		return nil
 	})
 	if err != nil {
-		r.problem("the folder cannot be read: %v", err)
+		wrong("the folder cannot be read: %v", err)
 	}
-	names := make([]string, 0, len(m.Files))
-	for name := range m.Files {
-		names = append(names, name)
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		if _, ok := e.Files[name]; !ok {
+			wrong("%s was not sealed", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(e.Files)) {
 		if !found[name] {
-			r.problem("%s is missing", name)
+			wrong("%s is missing", name)
+			continue
 		}
-	}
-	for name := range found {
-		if _, ok := m.Files[name]; !ok {
-			r.problem("%s was not sealed", name)
-		}
-	}
-	slices.Sort(names)
-	wrong := make([]string, len(names))
-	many(len(names), func(i int) {
-		if !found[names[i]] {
-			return
-		}
-		f, err := root.Open(names[i])
+		f, err := plainFile(root, name)
 		if err != nil {
-			wrong[i] = err.Error()
-			return
+			wrong("%v", err)
+			continue
 		}
-		defer f.Close()
-		h := sha256.New()
-		n, err := io.Copy(h, f)
-		if want := m.Files[names[i]]; err != nil || n != want.Size || hex.EncodeToString(h.Sum(nil)) != want.SHA256 {
-			wrong[i] = names[i] + " was changed"
-		}
+		e.files[name] = &file{name: name, from: f}
+	}
+	return good
+}
+
+// hashes checks that the files are the ones that were sealed.
+func (r *Report) hashes(e *evidence) bool {
+	names := slices.Sorted(maps.Keys(e.Files))
+	same := make([]bool, len(names))
+	many(len(names), func(i int) {
+		f, want := e.files[names[i]], e.Files[names[i]]
+		sum, err := f.hash()
+		same[i] = err == nil && f.size == uint64(want.Size) && sum == want.SHA256
 	})
-	for i, w := range wrong {
-		if w != "" {
-			r.problem("%s", w)
+	for i, name := range names {
+		if !same[i] {
+			r.problem("%s was changed", name)
 		}
 		r.Files++
-		r.Bytes += m.Files[names[i]].Size
+		r.Bytes += e.Files[name].Size
 	}
-	return found
+	return !slices.Contains(same, false)
+}
+
+// file is a file of the folder. Checking a file and then using it are two things, and it can be written to in between.
+// So the check leaves a hash of every page of the file, taken from the bytes that went into the hash of it all, and
+// nothing is used that does not have the hash its page had then.
+type file struct {
+	name  string
+	from  *os.File
+	size  uint64
+	pages [][sha256.Size]byte
+}
+
+func (f *file) hash() (string, error) {
+	h, buffer := sha256.New(), make([]byte, chunk)
+	for {
+		n, err := io.ReadFull(f.from, buffer)
+		h.Write(buffer[:n])
+		for page := range slices.Chunk(buffer[:n], pageBytes) {
+			f.pages = append(f.pages, sha256.Sum256(page))
+		}
+		f.size += uint64(n)
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+}
+
+// read fills a buffer with what is in the file from a place on.
+func (f *file) read(out []byte, at uint64) error {
+	end := at + uint64(len(out))
+	if len(out) == 0 {
+		return nil
+	}
+	if end < at || end > f.size {
+		return fmt.Errorf("%s ends early", f.name)
+	}
+	first, last := at/pageBytes, (end-1)/pageBytes
+	whole := make([]byte, min((last+1)*pageBytes, f.size)-first*pageBytes)
+	if _, err := f.from.ReadAt(whole, int64(first*pageBytes)); err != nil && err != io.EOF {
+		return err
+	}
+	number := first
+	for page := range slices.Chunk(whole, pageBytes) {
+		if sha256.Sum256(page) != f.pages[number] {
+			return fmt.Errorf("%s was changed while it was being checked", f.name)
+		}
+		number++
+	}
+	copy(out, whole[at-first*pageBytes:])
+	return nil
 }
 
 // shape checks that the manifest says what FORMAT.md has it say, so that whoever reads the points after an ACCEPTED can
 // rely on it. It is no use to look further if it does not.
-func (r *Report) shape(m *manifest, found map[string]bool) bool {
+func (r *Report) shape(m *manifest) bool {
 	good := true
 	wrong := func(format string, a ...any) {
 		good = false
@@ -216,7 +318,7 @@ func (r *Report) shape(m *manifest, found map[string]bool) bool {
 	}
 	in := func(part, name string) bool {
 		_, listed := m.Files[name]
-		return listed && found[name] && strings.HasPrefix(name, part+"/")
+		return listed && strings.HasPrefix(name, part+"/")
 	}
 	if len(m.Points) == 0 {
 		wrong("there are no points")
@@ -277,35 +379,18 @@ func many(n int, do func(int)) {
 type run struct{ at, size, place uint64 }
 
 type layer struct {
-	file *os.File
+	file *file
 	runs []run
-}
-
-func openLayer(root *os.Root, name string) (*layer, error) {
-	f, err := root.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	l := &layer{file: f}
-	if err := l.read(); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	return l, nil
 }
 
 func (l *layer) read() error {
 	broken := errors.New("it is not a whole layer")
-	info, err := l.file.Stat()
-	if err != nil {
-		return err
-	}
-	size := uint64(info.Size())
+	size := l.file.size
 	if size < 24 {
 		return broken
 	}
 	end := make([]byte, 24)
-	if _, err := l.file.ReadAt(end, int64(size)-24); err != nil {
+	if err := l.file.read(end, size-24); err != nil {
 		return err
 	}
 	count, table := binary.LittleEndian.Uint64(end[0:8]), binary.LittleEndian.Uint64(end[8:16])
@@ -313,7 +398,7 @@ func (l *layer) read() error {
 		return broken
 	}
 	rows := make([]byte, size-24-table)
-	if _, err := l.file.ReadAt(rows, int64(table)); err != nil && err != io.EOF {
+	if err := l.file.read(rows, table); err != nil {
 		return err
 	}
 	last := uint64(0)
@@ -353,7 +438,7 @@ func (l *layer) paint(buffer []byte, at uint64) error {
 		part := buffer[from-at : to-at]
 		if x.place == zeros {
 			clear(part)
-		} else if _, err := l.file.ReadAt(part, int64(x.place+from-x.at)); err != nil {
+		} else if err := l.file.read(part, x.place+from-x.at); err != nil {
 			return err
 		}
 	}
@@ -431,26 +516,21 @@ func (p pages) content() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (r *Report) contents(root *os.Root, m *manifest) {
+func (r *Report) contents(e *evidence) {
 	layers := map[string]*layer{}
-	defer func() {
-		for _, l := range layers {
-			l.file.Close()
-		}
-	}()
-	for name := range m.Files {
+	for _, name := range slices.Sorted(maps.Keys(e.files)) {
 		if !strings.HasPrefix(name, "layers/") {
 			continue
 		}
-		l, err := openLayer(root, name)
-		if err != nil {
-			r.problem("%v", err)
+		l := &layer{file: e.files[name]}
+		if err := l.read(); err != nil {
+			r.problem("%s: %v", name, err)
 			continue
 		}
 		layers[name] = l
 	}
 	var before []pages
-	for i, p := range m.Points {
+	for i, p := range e.Points {
 		r.Points++
 		var now []pages
 		for _, s := range slices.Concat(p.Memory, p.Disks) {
@@ -465,7 +545,7 @@ func (r *Report) contents(root *os.Root, m *manifest) {
 			now = append(now, got)
 		}
 		if i > 0 {
-			r.changes(root, m, i, before, now)
+			r.changes(e, i, before, now)
 		}
 		before = now
 	}
@@ -479,14 +559,16 @@ func (s *space) called() string {
 }
 
 // changes compares two points page by page and holds the result against the sealed list.
-func (r *Report) changes(root *os.Root, m *manifest, i int, before, now []pages) {
-	older, newer, said := m.Points[i-1], m.Points[i], m.Changes[i-1]
+func (r *Report) changes(e *evidence, i int, before, now []pages) {
+	older, newer, said := e.Points[i-1], e.Points[i], e.Changes[i-1]
 	pair := older.Label + " to " + newer.Label
 	if said.From != older.Label || said.To != newer.Label || len(older.Memory) != len(newer.Memory) || len(older.Disks) != len(newer.Disks) {
 		r.problem("%s: the sealed comparison is of other points", pair)
 		return
 	}
-	raw, err := plainFile(root, said.File)
+	f := e.files[said.File]
+	raw := make([]byte, f.size)
+	err := f.read(raw, 0)
 	var c changes
 	if err == nil {
 		err = json.Unmarshal(raw, &c)

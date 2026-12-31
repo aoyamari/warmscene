@@ -148,38 +148,6 @@ func TestVerifyDoesNotLookOutside(t *testing.T) {
 	}
 }
 
-// A folder that was in order when it was opened, and is changed after that.
-func TestNothingOutsideLater(t *testing.T) {
-	d := sealed(t)
-	d, err := evidence.Open(d.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, store, err := d.Points([]string{"B"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	outside := filepath.Join(t.TempDir(), "outside")
-	if err := os.WriteFile(outside, []byte("of another program"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{"points/P1.state", "layers/000-memory"} {
-		if err := os.Remove(filepath.Join(d.Path, file)); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outside, filepath.Join(d.Path, file)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if b, err := store.State("B"); err == nil {
-		t.Errorf("read %q", b)
-	}
-	if _, err := store.Memory(0, pages*4096, []string{"layers/000-memory"}); err == nil || strings.Contains(err.Error(), "not a copy") {
-		t.Errorf("a layer: %v", err)
-	}
-}
-
 // harms are changes to a manifest after which its points are not what FORMAT.md says points are.
 var harms = map[string]func(*evidence.Manifest){
 	"no points":              func(m *evidence.Manifest) { m.Points, m.Changes = nil, nil },

@@ -1,6 +1,7 @@
 package scene
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -36,7 +37,10 @@ func (w *two) Points(ids []string, _ *Timer) (map[string]*chain.Point, Store, er
 	for _, id := range ids {
 		out[id] = w.points[id]
 	}
-	return out, &twoStore{two: w, Copies: pool.Copies{File: func(name string) (*os.File, error) { return os.Open(filepath.Join(w.folder, name)) }}}, nil
+	return out, &twoStore{two: w, Copies: pool.Copies{File: func(name string) (pool.File, error) {
+		b, err := os.ReadFile(filepath.Join(w.folder, name))
+		return bytes.NewReader(b), err
+	}}}, nil
 }
 
 // machine makes them from what the disk holds at each.

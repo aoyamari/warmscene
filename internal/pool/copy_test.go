@@ -26,7 +26,10 @@ func copies(t *testing.T, p *Pool, kind Kind, names ...string) *Copies {
 			t.Fatal(err)
 		}
 	}
-	c := &Copies{File: func(name string) (*os.File, error) { return os.Open(filepath.Join(dir, name)) }}
+	c := &Copies{File: func(name string) (File, error) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		return bytes.NewReader(b), err
+	}}
 	t.Cleanup(func() { c.Close() })
 	return c
 }
@@ -124,21 +127,12 @@ func TestCopyRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	whole := b.Bytes()
-	path := filepath.Join(t.TempDir(), "copy")
 	for n := range len(whole) + 1 {
 		if n > 5000 && n%97 != 0 && n < len(whole)-200 {
 			continue
 		}
-		if err := os.WriteFile(path, whole[:n], 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readCopy(f); (err == nil) != (n == len(whole)) {
+		if _, err := readCopy("copy", bytes.NewReader(whole[:n])); (err == nil) != (n == len(whole)) {
 			t.Fatalf("%d of %d bytes: %v", n, len(whole), err)
 		}
-		f.Close()
 	}
 }

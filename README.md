@@ -48,9 +48,15 @@ asroot ./warmscene verify evidence SEAL                           # SEAL is what
 stay in the cluster until you remove them: `vx point remove POINT`. The evidence and the drawing belong to root. To look
 at the drawing on another computer, take a copy: `sudo cat report.html > copy.html`.
 
-If the folder has been out of your hands, **run `verify` first**. `diff --in`, `open --in` and `report` check that the
-files are the ones its manifest lists, and refuse a folder that leads anywhere outside itself. Only `verify` is told
-the seal, so only `verify` can say that the manifest is the one that was sealed.
+If the folder has been out of your hands, **copy it to a place that only you can write to, run `verify` on that copy, and
+use that same copy from then on**. An `ACCEPTED` is about the folder as it was at that moment, and says nothing about one
+that somebody else can still change. `diff --in`, `open --in` and `report` check that the files are the ones the manifest
+lists, and refuse a folder that leads anywhere outside itself. Only `verify` is told the seal, so only `verify` can say
+that the manifest is the one that was sealed.
+
+All of them open each file once and hash what they read of it a second time when they use it. If someone writes to the
+folder while a command runs, the command uses the bytes it checked or ends with an error. A folder with a file too many,
+a link, or a hard link in it is refused by all of them, so make the copy with `cp -r` and not with one that links files.
 
 With `--quiet A,B`, two points between which nothing special happened, `diff` moves what always changes in this machine
 below a line marked *background*. It never leaves anything out: every page and block that changed is counted in exactly

@@ -1,11 +1,10 @@
 package pool
 
 import (
+	"bytes"
 	"errors"
 	"hash/crc32"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -121,13 +120,7 @@ func TestDamagedMemory(t *testing.T) {
 
 func asCopy(t *testing.T, b []byte) *Copies {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "copy")
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c := &Copies{File: func(string) (*os.File, error) { return os.Open(path) }}
-	t.Cleanup(func() { c.Close() })
-	return c
+	return &Copies{File: func(string) (File, error) { return bytes.NewReader(b), nil }}
 }
 
 func TestDamagedCopy(t *testing.T) {

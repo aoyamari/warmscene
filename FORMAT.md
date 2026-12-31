@@ -18,7 +18,9 @@ file, so the seal covers all of them.
 All numbers in binary files are little-endian and have 8 bytes. A page, and a block of a disk, is 4096 bytes.
 
 There is nothing in the folder but these folders and plain files: no link, no pipe, and no file the manifest does not
-list. Every name in the manifest is a path from the folder itself, with `/`, and never leads out of it.
+list. Every name in the manifest is a path from the folder itself, with `/`, and never leads out of it. No file has a
+second name, in the folder or anywhere else (a hard link): it could be written to under that one. A reader checks all of
+this before it looks at what the files hold, and stops if it is not so.
 
 ## manifest.json
 
@@ -82,4 +84,7 @@ true: someone with root inside the machine can make its kernel say something fal
 - It shows that a folder is the one that was sealed, to someone who got the seal another way. It does not show when it
   was sealed or by whom. Send the seal to someone else, or into a ticket, at once.
 - Root on the worker can change the pool before the points are sealed, and can seal something else altogether.
+- It is of the bytes that were hashed. A folder that someone else can write to may be another one a moment later. So
+  verify a copy that only you can write to, and use that same copy afterwards. Warmscene's own readers open every file
+  once and hash again what they use, which ends in an error if the bytes are not the ones they checked.
 - The folder has all of the machine's memory. Every password and key that was in it is in the folder, unencrypted.
