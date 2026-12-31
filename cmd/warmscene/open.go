@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aoyamari/warmscene/internal/vx"
@@ -22,7 +23,7 @@ is a copy with disks of its own, in a new network with nothing else in it, and n
 machine the point was captured of is not touched.
 
 COMMAND runs inside the copy, or a shell if none is given. When it ends, the copy and all that was made for it are
-removed.`)
+removed. If the cluster did not say what it made, nothing is guessed: what may be left behind is printed.`)
 	folder := set.String("in", "", "the point is one of the sealed evidence in this `folder`; it has to be in the cluster still")
 	keep := set.Bool("keep", false, "leave the copy running, and say how to remove it")
 	set.Parse(args)
@@ -81,18 +82,25 @@ func inside(ctx context.Context, id string, command []string) error {
 	return cmd.Run()
 }
 
-// made is what was made in the cluster for one copy, in the order it was made.
+// made is what was made in the cluster for one copy, in the order it was made. It has only what the cluster itself gave
+// the ID of in its answer to making it, and only that is ever removed.
 type made struct{ things [][2]string }
 
 func (x *made) add(kind, id string) { x.things = append(x.things, [2]string{kind, id}) }
 
+// removing gives the commands that remove a thing by hand.
+func removing(kind, id string) string {
+	var out string
+	if kind == "machine" {
+		out = "  vx machine stop " + id + " --force --wait\n"
+	}
+	return out + "  vx " + kind + " remove " + id + "\n"
+}
+
 func (x *made) how() string {
 	var out string
 	for _, t := range slices.Backward(x.things) {
-		if t[0] == "machine" {
-			out += "  vx machine stop " + t[1] + " --force --wait\n"
-		}
-		out += "  vx " + t[0] + " remove " + t[1] + "\n"
+		out += removing(t[0], t[1])
 	}
 	return out
 }
@@ -105,16 +113,17 @@ func (x *made) remove(ctx context.Context) error {
 			_ = vx.Run(ctx, nil, "machine", "stop", t[1], "--force", "--wait") // it may have stopped by itself
 		}
 		if err := vx.Run(ctx, nil, t[0], "remove", t[1]); err != nil {
-			errs = append(errs, fmt.Errorf("%s %s is left behind: %w", t[0], t[1], err))
+			errs = append(errs, fmt.Errorf("%s %s is left behind: %w. To remove it:\n%s", t[0], t[1], err, removing(t[0], t[1])))
 		}
 		x.things = x.things[:len(x.things)-1]
 	}
 	return errors.Join(errs...)
 }
 
-// lost looks for something that is there although making it failed: the cluster can do its part and the answer not arrive.
-// What it finds is removed with the rest. It gives back why the making failed.
-func (x *made) lost(kind, name string, why error) error {
+// lost says what may be left behind when making something ended without an ID: the cluster can do its part and the answer
+// not arrive. It removes nothing. Any number of things may have the same name, and what was asked for may appear in the
+// list only later, so nothing it finds there, or doesn't, shows whose it is.
+func lost(kind, name string, why error) error {
 	ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
 	var all map[string]json.RawMessage
@@ -123,16 +132,48 @@ func (x *made) lost(kind, name string, why error) error {
 	if err == nil {
 		err = json.Unmarshal(all[kind+"s"], &things)
 	}
-	if err != nil {
-		return errors.Join(why, fmt.Errorf("a %s named %s may be left behind: %w", kind, name, err))
-	}
+	var found string
 	for _, t := range things {
 		if t.Name == name {
-			x.add(kind, t.ID)
+			found += removing(kind, t.ID)
 		}
 	}
-	return why
+	var now string
+	switch {
+	case err != nil:
+		now = fmt.Sprintf("The list of the cluster could not be read: %v. Look for it there later: vx %s list", err, kind)
+	case found == "":
+		now = fmt.Sprintf("The cluster lists none with that name now, and it may appear later: vx %s list", kind)
+	default:
+		now = "The cluster lists this, and it is not removed, because a name does not show who made it. If nobody else did:\n" + strings.TrimSuffix(found, "\n")
+	}
+	return errors.Join(why, fmt.Errorf("a %s named %s may be left behind. %s", kind, name, now))
 }
+
+// make makes one thing and notes its ID.
+func (x *made) make(ctx context.Context, kind, name string, args ...string) (string, error) {
+	var answer struct {
+		ID string `json:"id"`
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	err := vx.Run(ctx, &answer, append(args, "--name", name)...)
+	if err == nil && answer.ID == "" {
+		err = fmt.Errorf("vx %s: its answer has no ID", strings.Join(args[:2], " "))
+	}
+	if errors.Is(err, context.Canceled) { // stopped before it was asked, or while the cluster only said "not now"
+		return "", err
+	}
+	if err != nil {
+		return "", lost(kind, name, err)
+	}
+	x.add(kind, answer.ID)
+	return answer.ID, nil
+}
+
+// mostStart is how long the copy may take to run.
+const mostStart = 2 * time.Minute
 
 // copy makes a machine that carries on from a point. It gives the machine only after the cluster has confirmed that
 // every net of it is in the new network and lets nothing out.
@@ -141,37 +182,30 @@ func (x *made) copy(ctx context.Context, p *vx.Point) (*vx.Machine, error) {
 	rand.Read(b)
 	name := "warmscene-open-" + hex.EncodeToString(b)
 
-	var network struct {
-		ID string `json:"id"`
+	network, err := x.make(ctx, "network", name, "network", "create")
+	if err != nil {
+		return nil, err
 	}
-	if err := vx.Run(ctx, &network, "network", "create", "--name", name); err != nil {
-		return nil, x.lost("network", name, err)
-	}
-	x.add("network", network.ID)
-
 	disks := map[string]string{}
 	for _, d := range p.Disks {
-		var disk struct {
-			ID string `json:"id"`
-		}
-		if err := vx.Run(ctx, &disk, "disk", "copy", d.Disk, "--name", name+"-"+d.Name); err != nil {
-			return nil, x.lost("disk", name+"-"+d.Name, err)
-		}
-		x.add("disk", disk.ID)
-		if err := vx.Run(ctx, nil, "disk", "wait", disk.ID); err != nil {
+		disk, err := x.make(ctx, "disk", name+"-"+d.Name, "disk", "copy", d.Disk)
+		if err != nil {
 			return nil, err
 		}
-		disks[d.Name] = disk.ID
+		if err := vx.Run(ctx, nil, "disk", "wait", disk); err != nil {
+			return nil, err
+		}
+		disks[d.Name] = disk
 	}
 	if disks["boot"] == "" {
 		return nil, errors.New("the point has no boot disk")
 	}
 
-	args := []string{"machine", "create", disks["boot"], "--name", name, "--point", p.ID, "--wait"}
+	args := []string{"machine", "create", disks["boot"], "--point", p.ID}
 	for _, d := range p.Shape.Devices {
 		switch {
 		case d.Kind == "net":
-			args = append(args, "--net", d.Name+"="+network.ID, "--egress", d.Name+"=none")
+			args = append(args, "--net", d.Name+"="+network, "--egress", d.Name+"=none")
 		case d.Kind == "block" && d.Name != "boot":
 			if disks[d.Name] == "" {
 				return nil, fmt.Errorf("the point has no disk %s", d.Name)
@@ -183,16 +217,25 @@ func (x *made) copy(ctx context.Context, p *vx.Point) (*vx.Machine, error) {
 			args = append(args, "--block", block)
 		}
 	}
-	var m vx.Machine
-	if err := vx.Run(ctx, &m, args...); err != nil {
-		return nil, x.lost("machine", name, err)
+	// Not with --wait: vx would give the ID only after the machine runs, and not at all if that is cut short.
+	id, err := x.make(ctx, "machine", name, args...)
+	if err != nil {
+		return nil, err
 	}
-	x.add("machine", m.ID)
-	if err := vx.Run(ctx, &m, "machine", "get", m.ID); err != nil {
+	start, stop := context.WithTimeout(ctx, mostStart)
+	defer stop()
+	if err := vx.Run(start, nil, "machine", "wait", id, "running"); err != nil {
+		if ctx.Err() == nil && start.Err() != nil {
+			err = fmt.Errorf("the copy did not run within %v", mostStart)
+		}
+		return nil, err
+	}
+	var m vx.Machine
+	if err := vx.Run(ctx, &m, "machine", "get", id); err != nil {
 		return nil, err
 	}
 	for _, d := range m.Shape.Devices {
-		if d.Kind == "net" && (d.Network != network.ID || d.Egress != false) {
+		if d.Kind == "net" && (d.Network != network || d.Egress != false) {
 			return nil, fmt.Errorf("the cluster does not say that %s of the copy is closed off, so it is not opened", d.Name)
 		}
 	}

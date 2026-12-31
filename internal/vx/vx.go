@@ -53,6 +53,9 @@ func Run(ctx context.Context, out any, args ...string) error {
 			if why == "" {
 				why = strings.TrimSpace(failed.String() + " " + said.String())
 			}
+			if why == "" && err != nil {
+				why = err.Error() // it was cut short, and said nothing
+			}
 			return fmt.Errorf("vx %s: %s", strings.Join(args[:min(2, len(args))], " "), why)
 		}
 		if out == nil {

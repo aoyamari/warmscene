@@ -161,9 +161,9 @@ codes in its name, to erase its own line, gets that name printed in quotes with 
 On 29 and 30 December 2026, on one worker with virtax 0.1.24: a cloud server whose disk has a burst allowance. What
 counts as a pass was written down before each test. The workloads were our own, and small: a handful of processes.
 
-**Time to compare two points** of a machine with 512 MiB of memory and 8,000 to 10,000 changed pages, with nothing of
-the pool or the record cached in memory. The disk decides, so here are both. Each cell is six measurements in two runs
-of commit `932b9b6`, and the speed of the disk was checked before each one:
+**Time to compare two points** of a machine with 512 MiB of memory and about 8,000 to 10,000 changed pages, with nothing
+of the pool or the record cached in memory. The disk decides, so here are both. Each cell is six measurements in two
+runs of commit `932b9b6`, and the speed of the disk was checked before each one:
 
 | | Rested disk (84 to 165 MiB/s) | Burst allowance used up (12 MiB/s) |
 |---|---|---|
@@ -204,7 +204,7 @@ counts, machine by machine and run by run, are in [docs/counts.json](docs/counts
 | The process and the address of a page | marks the test wrote | 1,632 pages | 0 |
 | The file and the block of a page | marks the test wrote | 12,888 pages | 0 |
 | The file a changed block of disk belongs to, or that it has none | `debugfs` | 13,201 blocks | 0 |
-| Every page of four processes on each machine | the guest's `/proc/PID/pagemap` | 658,014 pages | 0 |
+| Every mapping recorded for the selected processes, four on each machine | the guest's `/proc/PID/pagemap` | 658,014 pages | 0 |
 | What became of the memory of programs that ended | the guest's `/proc/kpageflags` | 191,356 of 195,988 pages | 0 |
 | A sealed folder with one byte changed | must be refused | 70 folders | 0 |
 
@@ -248,9 +248,13 @@ tables, disk buffers and free pages, was never held against another source.
 
 **Some of our own tests could have passed with nothing to test.** They were not run again, so this is what is known:
 
-- That the guest's kernel was recognised, that blocks agree with `debugfs`, and that a diff of the evidence is the diff
-  of the pool: these checks would pass on an empty list. The results that were kept have the counts, in
-  [docs/counts.json](docs/counts.json), and the lists were not empty.
+- That the guest's kernel was recognised, and that blocks agree with `debugfs`: these two checks would pass on an empty
+  list. The results that were kept name 24 kernels, and have twelve counts of blocks, none of them zero.
+- That a diff of the evidence is the diff of the pool: this check did ask that pages had changed, and they had: 10,071,
+  1,340, 10,528 and 1,747 of them. It did not ask the same of blocks. So by itself it does not show that the two lists
+  of blocks, which were the same, had anything in them.
+- That whoever logs in after the intruder left sees nothing of it: this would pass if the commands had printed nothing at
+  all. The two outputs that were kept have the processes and the sockets of the machine in them.
 - The same diff once more after the cluster's points were gone: no count was kept. It was held against the change lists
   inside the evidence, which had been counted just before.
 - That the faster ways of comparing in the table of times gave the same names as the one before: this would pass if none
@@ -259,16 +263,25 @@ tables, disk buffers and free pages, was never held against another source.
 - That the drawing has no URL in it: the check of the staged incident looked at the page only up to its data, and not at
   the script after it. A unit test looks at all of the page.
 
-**What it does with files that were made to mislead it.** It refuses evidence with links in it, names that lead out of
-the folder, and sizes that cannot be, and there are tests for each. It sets no limit to the time it takes: whoever has
-root in a machine can build page tables that take very long to walk, and more memory than the worker has. Between two
-points it looks at 512 GiB of written pages at most, and refuses more. The journal of the cluster's record has checksums
-that Warmscene does not check when it decides whether a remembered answer is still good.
+**What it does with files that were made to mislead it.** It refuses evidence with links or hard links in it, files the
+manifest does not list, names that lead out of the folder, and sizes that cannot be, and there are tests for each. It
+sets no limit to the time it takes: whoever has root in a machine can build page tables that take very long to walk, and
+more memory than the worker has. Between two points it looks at 2²⁷ written pages (512 GiB) of each region and each disk
+at most, and refuses more. A page that several layers wrote counts once for each, so a long chain can be refused too,
+and there is no limit for all of them together. A damaged map in the pool can have it set aside a little more memory
+than the map has room for, before it is refused.
 
-**What stays behind when it is cut off.** Stopped with Ctrl-C, `seal` and `open` undo what they began. Killed outright,
-`seal` leaves a folder named `FOLDER.partial`, a copy of the record can stay in `/dev/shm`, and `open` leaves its copy of
-the machine, with disks and a network that all have names beginning with `warmscene-open-`. A file that `--json` or
-`report` could not write to its end, on a full disk, can stay there too.
+**Two things it does not check.** The journal of the cluster's record, a file of the fjall database, has checksums.
+Warmscene does not look at them when it decides whether a remembered answer is still good, so with a damaged journal it
+could use one that is out of date. And an `ACCEPTED` does not say that `diff` can read the folder: `verify` does not ask
+that the layers of a point begin with those of the point before. `diff` and `report` do, and refuse a folder without.
+
+**What stays behind when it is cut off.** Stopped with Ctrl-C, `seal` and `open` try to undo what they began. That is an
+attempt and no guarantee. `open` removes only what the cluster gave it the ID of. If an answer got lost, or the removing
+fails, it says what may be left and how to remove it, and leaves that to you: anyone can give a thing the same name.
+Killed outright, `seal` leaves a folder named `FOLDER.partial`, a copy of the record can stay in `/dev/shm`, and `open`
+leaves its copy of the machine, with disks and a network that all have names beginning with `warmscene-open-`. A file
+that `--json` or `report` could not write to its end, on a full disk, can stay there too.
 
 **Secrets.**
 
