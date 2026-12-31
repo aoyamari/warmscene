@@ -5,6 +5,7 @@ package verify
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -315,23 +316,30 @@ func (l *layer) read() error {
 	if _, err := l.file.ReadAt(rows, int64(table)); err != nil && err != io.EOF {
 		return err
 	}
-	last, left := uint64(0), table
+	last := uint64(0)
+	var held []run // those with bytes in the file
 	for ; len(rows) > 0; rows = rows[24:] {
 		x := run{binary.LittleEndian.Uint64(rows[0:8]), binary.LittleEndian.Uint64(rows[8:16]), binary.LittleEndian.Uint64(rows[16:24])}
 		if x.at < last || x.size == 0 || x.at+x.size < x.at || (x.place != zeros && (x.place > table || x.size > table-x.place)) {
 			return broken
 		}
 		if x.place != zeros {
-			if x.size > left { // the same bytes in two runs
-				return broken
-			}
-			left -= x.size
+			held = append(held, x)
 		}
 		last = x.at + x.size
 		l.runs = append(l.runs, x)
 	}
-	if left != 0 { // bytes in no run
-		return broken
+	// Seen by where their bytes are, the runs have to follow one another from the first byte to the table.
+	slices.SortFunc(held, func(a, b run) int { return cmp.Compare(a.place, b.place) })
+	reached := uint64(0)
+	for _, x := range held {
+		if x.place != reached {
+			return errors.New("its runs do not use every byte once")
+		}
+		reached += x.size
+	}
+	if reached != table {
+		return errors.New("its runs do not use every byte once")
 	}
 	return nil
 }

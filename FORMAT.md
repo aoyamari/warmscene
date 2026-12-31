@@ -50,11 +50,13 @@ What no layer wrote is zeros. A layer is one file:
 
 1. The bytes the layer wrote.
 2. A table of runs, 24 bytes each: where the run is in the region or on the disk; how long it is; and where its bytes
-   are in this file, or 2⁶⁴−1 if the run is all zeros. Runs are in the order of their addresses and never overlap.
-   Runs of a disk may begin and end inside a block.
+   are in this file, or 2⁶⁴−1 if the run is all zeros. Runs are in the order of their addresses, never overlap and are
+   never empty. Runs of a disk may begin and end inside a block.
 3. The last 24 bytes: how many runs there are; where the table starts; and the eight characters `WSLAYER1`.
 
-Every byte before the table belongs to exactly one run.
+Every byte before the table belongs to exactly one run. The bytes of the runs can be in another order than the runs: seen
+in the order of where their bytes are, the runs that are not zeros begin at 0, follow each other with no gap and no
+overlap, and end where the table starts. A reader has to check this. Lengths that add up do not show it.
 
 ## Content
 

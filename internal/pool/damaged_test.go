@@ -163,6 +163,56 @@ func TestDamagedCopy(t *testing.T) {
 	}
 }
 
+// Every byte before the table is in exactly one run. Where a page is there twice, the lengths still add up to all the
+// bytes there are, so nothing but a look at the places can tell.
+func TestCopyUsesEveryByteOnce(t *testing.T) {
+	const size, none = PageSize, noPlace
+	for name, c := range map[string]struct {
+		pages int
+		runs  []byte
+		want  string // of the error, or nothing if there is none
+	}{
+		"in the order of the addresses":      {2, words(0, size, 0, size, size, size), ""},
+		"in another order":                   {2, words(0, size, size, size, size, 0), ""},
+		"with zeros in between":              {2, words(0, size, 0, size, size, none, 2*size, size, size), ""},
+		"with runs that end inside a page":   {2, words(0, 512, size, 512, size, 0, 2*size, size-512, size+512), ""},
+		"nothing at all":                     {0, nil, ""},
+		"nothing but zeros":                  {0, words(0, size, none), ""},
+		"the first page twice":               {2, words(0, size, 0, size, size, 0), "in two runs"},
+		"the last page twice":                {2, words(0, size, size, size, size, size), "in no run"},
+		"half a page twice and half never":   {2, words(0, size, 0, size, size, size/2), "in two runs"},
+		"a run inside another":               {2, words(0, size+size/2, 0, 2*size, size/2, size/2), "in two runs"},
+		"an empty run":                       {2, words(0, 2*size, 0, 2*size, 0, 0), "an empty run"},
+		"an empty run of zeros":              {2, words(0, 2*size, 0, 2*size, 0, none), "an empty run"},
+		"a page that is in no run":           {2, words(0, size, 0), "in no run"},
+		"a page that is in no run, at first": {2, words(0, size, size), "in no run"},
+	} {
+		var b []byte
+		for n := range c.pages {
+			b = append(b, pooltest.Filled(full(uint64(n), byte(n+1)))...)
+		}
+		b = append(append(append(b, c.runs...), words(uint64(len(c.runs)/runBytes), uint64(c.pages)*size)...), copyMagic...)
+		s, err := asCopy(t, b).Disk("root", 4*size, []string{"x"})
+		if err == nil {
+			err = whole(s)
+		}
+		if c.want == "" && err != nil || c.want != "" && (!errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// An empty entry in a map of the pool is of no bytes, and a copy of the layer has no run for it.
+func TestCopyLeavesOutEmptyRuns(t *testing.T) {
+	m := pooltest.New(t)
+	m.Segment(kindLog, "x", 0, pooltest.Filled(full(0, 7)))
+	diskMap(m, "x", 3, words(0, 0, noPlace, 0, 8, PageSize, 8, 0, 2*PageSize))
+	s, err := copies(t, open(t, m), Disk, "x").Disk("root", 1<<20, []string{"x"})
+	if err != nil || len(s.layers[0].index()) != 1 || whole(s) != nil {
+		t.Errorf("%v", err)
+	}
+}
+
 // FuzzLayer reads layers that say anything at all, with checksums that are right.
 func FuzzLayer(f *testing.F) {
 	f.Add(byte(kindMap), uint64(1), uint64(0), uint64(0), words(0, 8, PageSize))

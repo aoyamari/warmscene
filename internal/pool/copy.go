@@ -18,7 +18,8 @@ import (
 //	its bytes are in this file, or 2^64-1 for a run of zeros
 //	24 bytes: n, where the table starts in this file, and "WSLAYER1"
 //
-// All numbers are little-endian and have 8 bytes. The runs are in the order of their addresses and never overlap.
+// All numbers are little-endian and have 8 bytes. The runs are in the order of their addresses and never overlap, and
+// none is empty. Their bytes can be in any other order, but every byte before the table is in exactly one run.
 const (
 	copyMagic = "WSLAYER1"
 	runBytes  = 24
@@ -167,19 +168,33 @@ func readCopy(f *os.File) (*copied, error) {
 		return nil, err
 	}
 	l.size = table
-	left := table
+	var kept []extent // the runs that have bytes here
 	for i := range n {
 		e := extent{le.Uint64(b[i*runBytes:]), le.Uint64(b[i*runBytes+8:]), le.Uint64(b[i*runBytes+16:])}
+		if e.size == 0 {
+			return bad("it has an empty run")
+		}
 		if e.place != noPlace {
-			// No byte is in two runs, so a small file cannot claim to be a large layer.
-			if e.place > table || e.size > table-e.place || e.size > left {
+			if e.place > table || e.size > table-e.place {
 				return bad("a run reaches past its bytes")
 			}
-			left -= e.size
+			kept = append(kept, e)
 		}
 		l.extents = append(l.extents, e)
 	}
-	if left != 0 {
+	// Lengths that add up do not show that each byte is used once: two runs can be of the same bytes, and others of none.
+	sort.Slice(kept, func(i, j int) bool { return kept[i].place < kept[j].place })
+	var next uint64
+	for _, e := range kept {
+		if e.place < next {
+			return bad("it has bytes that are in two runs")
+		}
+		if e.place > next {
+			return bad("it has bytes that are in no run")
+		}
+		next += e.size
+	}
+	if next != table {
 		return bad("it has bytes that are in no run")
 	}
 	if err := l.check(); err != nil {
