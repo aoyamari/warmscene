@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoyamari/warmscene/internal/support"
 	"github.com/aoyamari/warmscene/internal/vx"
 )
 
@@ -36,8 +37,13 @@ removed. If the cluster did not say what it made, nothing is guessed: what may b
 	if command = command[1:]; len(command) > 0 && command[0] == "--" {
 		command = command[1:]
 	}
-	if _, err := from(*folder, &id); err != nil {
-		return err
+	if *folder != "" {
+		if _, err := from(*folder, &id); err != nil {
+			return err
+		}
+	}
+	if err := support.Cluster(ctx); err != nil {
+		return fmt.Errorf("%w\nNothing was made", err)
 	}
 
 	var p vx.Point

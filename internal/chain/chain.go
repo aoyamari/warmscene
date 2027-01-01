@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/aoyamari/warmscene/internal/support"
 )
 
 // The record is virtax's own store. A small program built from virtax 0.1.24's replay code reads it (reader/ has its
@@ -80,6 +82,12 @@ func Read(ctx context.Context, record string, ids []string) (map[string]*Point, 
 		return points, nil
 	}
 	return ReadWhole(ctx, record, ids)
+}
+
+// Try reads the whole record and asks it for nothing. What it cannot read, no point can be read from later.
+func Try(ctx context.Context, record string) error {
+	_, err := ReadWhole(ctx, record, nil)
+	return err
 }
 
 // ReadWhole reads the whole record. The record is copied first and never opened in place. If the context ends, the copy
@@ -230,7 +238,7 @@ func ask(ctx context.Context, tool *os.File, files []*file, dir string, ids []st
 	if err != nil {
 		why := strings.TrimSpace(said.String())
 		if !strings.Contains(why, "the record has no") {
-			why += "\nThis build of Warmscene reads the record of virtax 0.1.24. If the worker runs another version, that is the reason."
+			why += "\nIf this worker runs another virtax, that is the reason: " + support.Err.Error()
 		}
 		return nil, fmt.Errorf("the cluster's record does not give what was asked: %s", why)
 	}

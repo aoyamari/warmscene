@@ -26,6 +26,7 @@ type About struct{ Name, Captured string }
 
 // Order is what to seal.
 type Order struct {
+	Virtax  string // the release that was found
 	Machine string
 	Why     string
 	Points  map[string]About // by ID
@@ -91,7 +92,7 @@ func seal(from scene.Source, o Order) (*Dir, error) {
 		os.Remove(making)
 		return nil, err
 	}
-	d := &Dir{Path: making, root: root, kept: map[string]*kept{}, ctx: o.Context, Manifest: &Manifest{Format: Format, Machine: o.Machine, Why: o.Why, Points: []Point{}, Changes: []Changed{}, Files: map[string]*File{}}}
+	d := &Dir{Path: making, root: root, kept: map[string]*kept{}, ctx: o.Context, Manifest: &Manifest{Format: Format, Virtax: o.Virtax, Machine: o.Machine, Why: o.Why, Points: []Point{}, Changes: []Changed{}, Files: map[string]*File{}}}
 	done := false
 	defer func() {
 		if !done {

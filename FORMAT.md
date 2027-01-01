@@ -27,6 +27,7 @@ this before it looks at what the files hold, and stops if it is not so.
 | Field | What it is |
 |---|---|
 | `format` | `warmscene-evidence/1` |
+| `virtax` | the release of virtax the points are of. A reader made for another one stops here. Evidence sealed before 2027 does not have it |
 | `machine`, `why`, `sealed` | which machine, the note of whoever sealed it, and when, by the worker's clock |
 | `points` | the points, oldest first |
 | `points[].label` | `P0`, `P1` and so on |

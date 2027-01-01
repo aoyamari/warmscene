@@ -4,6 +4,47 @@ Demo video (2:45): https://youtu.be/Sis-vat6yDU
 
 **See what an incident changed inside a virtax machine, page by page, and step back into any moment of it.**
 
+## Requirements
+
+**virtax 0.1.24, and no other release. Newer ones are not supported yet.** Warmscene reads files that virtax keeps for
+itself, and they change from one release to the next. virtax's installer takes the newest release unless the cluster file
+names one, so name it, as below. Besides that you need:
+
+- an x86-64 server with that cluster on it, root on its worker, and a pool that is one file;
+- a machine that boots virtax's own guest kernel from an ext4 disk, which is what virtax gives any image you run;
+- Go 1.27, to build Warmscene.
+
+### Install virtax 0.1.24
+
+It takes a new cluster: once a newer release has raised the rules of a cluster, no older one can run it. On your own
+computer:
+
+```sh
+curl -fsSL https://storage.googleapis.com/virtax-releases/install-virtax-install.sh | VIRTAX_VERSION=0.1.24 sh
+./virtax-install init --example single-node     # writes cluster.toml, for you to fill in
+```
+
+In `cluster.toml`, change `version` from `"latest"`, so that this part reads:
+
+```toml
+[release]
+url = "https://storage.googleapis.com/virtax-releases"
+version = "0.1.24"
+```
+
+Then `./virtax-install up cluster.toml`, and on the worker, the `vx` of the same release:
+
+```sh
+curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | VIRTAX_VERSION=0.1.24 sh
+vx version             # vx 0.1.24, built from f7e1cdbd367136525934cd8ce0f84f4637a5a61b.
+vx cluster version     # The cluster runs build 725b80e7220e75ca. It applies changes by rules 12.
+```
+
+With another release, `seal` and `open` say so and stop before they touch the machine: no point is captured, and nothing
+is made.
+
+## What it does
+
 Something is wrong with a machine that has to keep running. Rebooting it destroys the evidence, and logging in changes
 it. Warmscene captures a few points of the machine while it runs, reads them straight out of virtax's pool, and answers
 the questions an investigator asks first:
@@ -27,8 +68,7 @@ Warmscene is an investigation tool. It is **not a backup**: see [Neighbours](#ne
 
 ## Try it
 
-You need a worker with **virtax 0.1.24**, root on it, and a machine that boots virtax's own guest kernel from an ext4
-disk. That is what virtax gives any image you run. [Limits](#limits) says why it is that strict.
+On a worker with [virtax 0.1.24](#install-virtax-0124), and only there. [Limits](#limits) says why it is that strict.
 
 ```sh
 git clone https://github.com/aoyamari/warmscene && cd warmscene
@@ -226,8 +266,14 @@ tables, disk buffers and free pages, was never held against another source.
 
 **It is tied to one version.** Warmscene reads structures virtax makes no promise about.
 
-- **virtax 0.1.24 only.** No other version was tried, and the cluster's record may look different in the next one.
-- **The guest kernel virtax 0.1.24 ships (Linux 6.18.66), on x86-64.** With any other kernel the changed pages are still
+- **virtax 0.1.24 only.** Newer releases keep the cluster's record by newer rules, 16 in virtax 0.1.29, and the reader in
+  here knows rules 5 to 12. Before they touch a machine, `seal` and `open` ask the cluster for its rules and its build, and `vx`
+  for its release; `seal`, `diff` and `maps` look at what virtax's installer noted on the worker. `seal` also reads the
+  whole record once before the first capture, which takes as long as the disk needs for it. `verify`, and `diff`, `open`
+  and `report` on evidence, go by the release that the evidence says it is of.
+- **The guest kernel virtax 0.1.24 ships (Linux 6.18.66), on x86-64.** virtax 0.1.29 ships another build of it. `seal`
+  refuses a worker with another one, and a machine that boots a kernel of its own (`efi`). It cannot see every case: a
+  machine that has been running since before the worker was upgraded still has the older kernel. Then the changed pages are
   found and hashed, but no page gets a name. [`internal/guest/kernels`](internal/guest/kernels) says how to add one.
 - **ext4 only.** On another filesystem the changed blocks are found and hashed, without file names.
 - One worker, whose pool is one file. Several workers, and other kinds of storage, were never tried.

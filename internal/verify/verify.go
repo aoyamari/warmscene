@@ -26,6 +26,7 @@ import (
 
 const (
 	format    = "warmscene-evidence/1"
+	virtax    = "0.1.24" // the release whose points the format was made for
 	pageBytes = 4096
 	chunk     = 1 << 20
 	zeros     = ^uint64(0)
@@ -35,6 +36,7 @@ const (
 
 type manifest struct {
 	Format string `json:"format"`
+	Virtax string
 	Points []struct {
 		Label, ID, State string
 		Memory           []space
@@ -77,6 +79,7 @@ type change struct {
 type Report struct {
 	Seal     string   // of the folder as it is
 	Problems []string // none if the evidence is accepted
+	Virtax   string   // the release the evidence is of, if it is one that is not supported: then nothing more was checked
 	Points   int
 	Files    int
 	Bytes    int64
@@ -85,7 +88,7 @@ type Report struct {
 }
 
 // Accepted reports whether the folder is the one that was sealed, and holds what it says.
-func (r *Report) Accepted() bool { return len(r.Problems) == 0 }
+func (r *Report) Accepted() bool { return len(r.Problems) == 0 && r.Virtax == "" }
 
 func (r *Report) problem(format string, a ...any) {
 	if len(r.Problems) == mostSaid {
@@ -151,6 +154,10 @@ func (r *Report) open(path, seal string) *evidence {
 	}
 	if e.Format != format {
 		r.problem("the format is %q and not %q", e.Format, format)
+		return nil
+	}
+	if e.Virtax != "" && e.Virtax != virtax {
+		r.Virtax = e.Virtax
 		return nil
 	}
 	if !r.inventory(root, e) || !r.hashes(e) || !r.shape(&e.manifest) {

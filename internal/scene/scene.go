@@ -35,13 +35,15 @@ type Worker struct {
 	Pool   string // the pool file
 	Record string // the worker's copy of the cluster's record
 
+	Installed string // where virtax's installer notes what it installed
+
 	Context context.Context // ends the reading of the record early; nil never does
 
 	whole bool // take nothing from before, and look at every segment of the pool
 }
 
 // ThisWorker is where virtax-worker 0.1.24 keeps them.
-var ThisWorker = Worker{Pool: "/var/lib/virtax/pool.img", Record: "/var/lib/virtax/worker"}
+var ThisWorker = Worker{Pool: "/var/lib/virtax/pool.img", Record: "/var/lib/virtax/worker", Installed: "/var/lib/virtax"}
 
 // Points reads the chains from the cluster's record, which also says where in the pool their layers are.
 func (w Worker) Points(ids []string, timer *Timer) (map[string]*chain.Point, Store, error) {

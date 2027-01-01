@@ -8,7 +8,7 @@ where asroot is this, because sudo alone keeps neither the cluster's address and
 
     asroot() { sudo --preserve-env=VIRTAX_API,VIRTAX_API_KEY env "PATH=$PATH" "$@"; }
 
-It needs vx, a cluster to talk to, and ./warmscene. The shop has a hole in it and no public port: keep it that way.
+It needs a cluster of virtax 0.1.24, its vx, and ./warmscene. The shop has a hole in it and no public port: keep it that way.
 """
 import base64, http.client, json, os, re, shlex, shutil, subprocess, sys, threading, time, urllib.parse
 
@@ -40,6 +40,13 @@ def warmscene(command, *args):
     args = [command, "--hide-ids", *args]
     print("$ warmscene", re.sub(r"([a-z]{3})_[0-9a-f]{16,}", r"\1_…", shlex.join(args)), flush=True)
     subprocess.run([WARMSCENE, *args], check=True)
+
+
+def supported():
+    """Stops before anything is made, if this is not virtax 0.1.24. Warmscene checks that too, and more, but only once
+    there are points."""
+    if vx("version")["release"] != "0.1.24" or vx("cluster", "version")["build"] != "725b80e7220e75ca":
+        sys.exit("Warmscene supports virtax 0.1.24 only; see README: Install virtax 0.1.24. Nothing was made.")
 
 
 def remove():
@@ -102,6 +109,7 @@ def routine(machine, n):
 def main(folder):
     if os.path.exists(folder):
         sys.exit(f"{folder} is there already")
+    supported()
     say("A shop opens, and customers order")
     machine, address = shop()
     while True:

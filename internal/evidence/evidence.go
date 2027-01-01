@@ -20,6 +20,7 @@ import (
 	"github.com/aoyamari/warmscene/internal/chain"
 	"github.com/aoyamari/warmscene/internal/pool"
 	"github.com/aoyamari/warmscene/internal/scene"
+	"github.com/aoyamari/warmscene/internal/support"
 )
 
 // Format names this layout of the folder.
@@ -31,7 +32,8 @@ const manifestName = "manifest.json"
 // Manifest says what the folder holds. The SHA-256 of its bytes is the seal: it covers every other file.
 type Manifest struct {
 	Format  string           `json:"format"`
-	Machine string           `json:"machine"` // the machine's ID and name when the points were sealed
+	Virtax  string           `json:"virtax,omitempty"` // the release the points are of
+	Machine string           `json:"machine"`          // the machine's ID and name when the points were sealed
 	Why     string           `json:"why,omitempty"`
 	Sealed  string           `json:"sealed"` // when, in UTC, by the clock of the worker
 	Points  []Point          `json:"points"` // oldest first
@@ -128,6 +130,9 @@ func (d *Dir) open() error {
 	d.Seal = sum(b)
 	if err := json.Unmarshal(b, d.Manifest); err != nil || d.Manifest.Format != Format {
 		return fmt.Errorf("%s is not evidence of the format %s", d.Path, Format)
+	}
+	if err := support.Evidence(d.Manifest.Virtax); err != nil {
+		return err
 	}
 	if err := d.Manifest.check(); err != nil {
 		return err

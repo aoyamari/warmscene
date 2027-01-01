@@ -19,6 +19,7 @@ import (
 	"github.com/aoyamari/warmscene/internal/evidence"
 	"github.com/aoyamari/warmscene/internal/guest"
 	"github.com/aoyamari/warmscene/internal/scene"
+	"github.com/aoyamari/warmscene/internal/support"
 	"github.com/aoyamari/warmscene/internal/verify"
 )
 
@@ -127,7 +128,7 @@ func plain(name string) string {
 // their labels too.
 func from(folder string, points ...*string) (scene.Source, error) {
 	if folder == "" {
-		return scene.ThisWorker, nil
+		return scene.ThisWorker, support.Worker(scene.ThisWorker.Installed)
 	}
 	d, err := evidence.Open(folder)
 	if err != nil {
@@ -150,6 +151,9 @@ the layers give the content each point had, and comparing the points gives the s
 "warmscene seal" printed. Keep it away from the folder: whoever can write both can replace both.`)
 	parse(set, args, 2)
 	r := verify.Folder(set.Arg(0), set.Arg(1))
+	if r.Virtax != "" && len(r.Problems) == 0 {
+		return support.Evidence(r.Virtax)
+	}
 	if !r.Accepted() {
 		fmt.Fprintln(stdout, "REJECTED")
 		for _, p := range r.Problems {

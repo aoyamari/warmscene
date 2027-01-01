@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoyamari/warmscene/internal/chain"
 	"github.com/aoyamari/warmscene/internal/evidence"
 	"github.com/aoyamari/warmscene/internal/scene"
+	"github.com/aoyamari/warmscene/internal/support"
 	"github.com/aoyamari/warmscene/internal/vx"
 )
 
@@ -40,9 +42,16 @@ The folder holds all of the machine's memory, and with it every secret that was 
 		return fmt.Errorf("the worker's pool cannot be read here: run this as root on the machine's worker: %w", err)
 	}
 	f.Close()
+	none := func(err error) error { return fmt.Errorf("%w\nNo point was captured", err) }
+	if err := support.Both(ctx, scene.ThisWorker.Installed); err != nil {
+		return none(err)
+	}
 	var m vx.Machine
 	if err := vx.Run(ctx, &m, "machine", "get", set.Arg(0)); err != nil {
 		return err
+	}
+	if err := support.Machine(&m); err != nil {
+		return none(err)
 	}
 	points := map[string]evidence.About{}
 	add := func(p vx.Point) error {
@@ -63,6 +72,9 @@ The folder holds all of the machine's memory, and with it every secret that was 
 	}
 	if len(points)+max(*count, 0) == 0 {
 		return errors.New("there is nothing to seal: ask for points, or name some")
+	}
+	if err := chain.Try(ctx, scene.ThisWorker.Record); err != nil {
+		return none(err)
 	}
 
 	// From here on, a failure must not lose what was captured.
@@ -100,7 +112,7 @@ The folder holds all of the machine's memory, and with it every secret that was 
 		say("captured %s", p.ID)
 		next = time.Now().Add(*every) // from here and not from the capture, so that a slow disk does not mean one capture after the other
 	}
-	d, err := evidence.Seal(scene.ThisWorker, evidence.Order{Machine: strings.TrimSpace(m.ID + " " + m.Name), Why: *why, Points: points, Folder: folder, Say: say, Context: ctx})
+	d, err := evidence.Seal(scene.ThisWorker, evidence.Order{Virtax: support.Release, Machine: strings.TrimSpace(m.ID + " " + m.Name), Why: *why, Points: points, Folder: folder, Say: say, Context: ctx})
 	if err != nil {
 		if ctx.Err() != nil {
 			err = errors.New("stopped")
