@@ -100,11 +100,11 @@ func TestBoth(t *testing.T) {
 
 func TestMachine(t *testing.T) {
 	m := &vx.Machine{ID: "mch_one"}
-	for kind, good := range map[string]bool{"oci": true, "efi": false} {
-		if m.Shape.Kind = kind; good != (Machine(m) == nil) {
-			t.Errorf("%s: %v", kind, Machine(m))
-		}
+	m.Shape.Kind = "oci"
+	if err := Machine(m); err != nil {
+		t.Error(err)
 	}
+	m.Shape.Kind = "efi"
 	holds(t, Machine(m), "mch_one")
 }
 
