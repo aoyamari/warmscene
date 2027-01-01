@@ -18,8 +18,14 @@ const (
 const Rules16 = `{"build":"5d0c2a9e13f7b846","differing":[],"rules":16}`
 
 // VX puts a vx on the PATH that gives these answers about versions and notes what it was asked. Anything else it refuses.
-// It gives back what reads the notes: a line for each time.
+// It gives back what reads the notes: a line for each time. The machine it knows boots virtax's own kernel.
 func VX(t testing.TB, version, cluster string) (asked func() []string) {
+	t.Helper()
+	return VXWith(t, version, cluster, "oci")
+}
+
+// VXWith is VX with a machine of another kind.
+func VXWith(t testing.TB, version, cluster, kind string) (asked func() []string) {
 	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "asked")
@@ -28,7 +34,7 @@ echo "$*" >>'` + log + `'
 case "$*" in
 "version --json") echo '` + version + `' ;;
 "cluster version --json") echo '` + cluster + `' ;;
-"machine get "*) echo '{"id":"mch_one","name":"shop","shape":{"kind":"'"${KIND:-oci}"'"}}' ;;
+"machine get "*) echo '{"id":"mch_one","name":"shop","shape":{"kind":"` + kind + `"}}' ;;
 "point get "*) echo '{"id":"pnt_one","ready":true}' ;;
 *) echo '{"failure":"invalid","reason":"this vx only tells versions"}'; exit 1 ;;
 esac
@@ -38,7 +44,10 @@ esac
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	return func() []string {
-		b, _ := os.ReadFile(log)
+		b, err := os.ReadFile(log)
+		if err != nil {
+			return nil // it was never run
+		}
 		return strings.Split(strings.TrimSpace(string(b)), "\n")
 	}
 }
@@ -61,6 +70,22 @@ func Installed(t testing.TB, release, kernel string) string {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	return dir
+}
+
+// Worker makes a folder with all that Warmscene looks at on a worker before it captures a point: what Installed makes, a
+// pool.img, and worker, which is a record with nothing in it yet.
+func Worker(t testing.TB, release, kernel string) string {
+	t.Helper()
+	dir := Installed(t, release, kernel)
+	for _, name := range []string{"log", "state.rows"} {
+		if err := os.MkdirAll(filepath.Join(dir, "worker", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pool.img"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	return dir
 }

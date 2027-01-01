@@ -36,6 +36,13 @@ Then `./virtax-install up cluster.toml`, and on the worker, the `vx` of the same
 
 ```sh
 curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | VIRTAX_VERSION=0.1.24 sh
+```
+
+For the next commands, and for Warmscene, `$HOME/.local/bin`, where that puts `vx`, has to be on the worker's `PATH`, and
+there `VIRTAX_API` has to be the server's address and `VIRTAX_API_KEY` the key in `.virtax-state/api-key`, which
+`virtax-install` left next to `cluster.toml`:
+
+```sh
 vx version             # vx 0.1.24, built from f7e1cdbd367136525934cd8ce0f84f4637a5a61b.
 vx cluster version     # The cluster runs build 725b80e7220e75ca. It applies changes by rules 12.
 ```
@@ -110,8 +117,14 @@ that `open` runs. The evidence keeps the IDs too.
 
 ## An incident, from start to end
 
-This one is staged, and you can stage it yourself: `asroot python3 demo/rehearse.py FOLDER` takes about four minutes,
-and the same with `--remove` for the folder cleans up: it removes whatever has a name beginning with `warmscene-demo`.
+This one is staged, and you can stage it yourself, in about four minutes:
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o demo/check ./demo             # says, before anything is made, if this can work here
+asroot python3 demo/rehearse.py FOLDER
+asroot python3 demo/rehearse.py --remove                          # removes whatever has a name beginning with warmscene-demo
+```
+
 It builds its machine from a public image and three Debian packages, so the worker needs the internet for it. A small
 shop takes orders in a machine of 512 MiB. Two points of it were captured as a matter of routine. Then someone comes in
 through a hole in the shop, and payouts go to another account. The shop's owner runs one command, and between the two
@@ -412,5 +425,5 @@ licences of all other code in that program.
 
 ## Tests
 
-`go test ./...` needs no cluster and no root. The measurements above were made on a real cluster, against the guest's
+`go test ./...` needs no cluster and no root. What tests the rehearsal needs `python3`, and is skipped without it. The measurements above were made on a real cluster, against the guest's
 own `/proc`, `debugfs`, and a second reader of the pool that shares no code with this one.

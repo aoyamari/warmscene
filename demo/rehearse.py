@@ -8,12 +8,13 @@ where asroot is this, because sudo alone keeps neither the cluster's address and
 
     asroot() { sudo --preserve-env=VIRTAX_API,VIRTAX_API_KEY env "PATH=$PATH" "$@"; }
 
-It needs a cluster of virtax 0.1.24, its vx, and ./warmscene. The shop has a hole in it and no public port: keep it that way.
+It needs a cluster of virtax 0.1.24, its vx, ./warmscene, and demo/check. The shop has a hole in it and no public port: keep it that way.
 """
 import base64, http.client, json, os, re, shlex, shutil, subprocess, sys, threading, time, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WARMSCENE = os.path.join(os.path.dirname(HERE), "warmscene")
+CHECK = os.path.join(HERE, "check")
 NAME = "warmscene-demo"
 
 
@@ -43,10 +44,12 @@ def warmscene(command, *args):
 
 
 def supported():
-    """Stops before anything is made, if this is not virtax 0.1.24. Warmscene checks that too, and more, but only once
-    there are points."""
-    if vx("version")["release"] != "0.1.24" or vx("cluster", "version")["build"] != "725b80e7220e75ca":
-        sys.exit("Warmscene supports virtax 0.1.24 only; see README: Install virtax 0.1.24. Nothing was made.")
+    """Stops before anything is made, if Warmscene could not seal what this makes. The check is the one of "warmscene seal",
+    which needs a machine to be asked."""
+    if not os.path.exists(CHECK):
+        sys.exit("There is no demo/check yet: CGO_ENABLED=0 go build -trimpath -o demo/check ./demo")
+    if subprocess.run([CHECK]).returncode:
+        sys.exit("Nothing was made.")
 
 
 def remove():

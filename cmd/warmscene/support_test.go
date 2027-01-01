@@ -17,18 +17,10 @@ import (
 // asWorker makes this computer look like a worker with a pool, an empty record, and this release of virtax installed.
 func asWorker(t *testing.T, release, kernel string) {
 	t.Helper()
-	before, dir := scene.ThisWorker, t.TempDir()
+	before, dir := scene.ThisWorker, supporttest.Worker(t, release, kernel)
 	t.Cleanup(func() { scene.ThisWorker = before })
 	scene.ThisWorker.Pool, scene.ThisWorker.Record = filepath.Join(dir, "pool.img"), filepath.Join(dir, "worker")
-	scene.ThisWorker.Installed = supporttest.Installed(t, release, kernel)
-	for _, name := range []string{"log", "state.rows"} {
-		if err := os.MkdirAll(filepath.Join(scene.ThisWorker.Record, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(scene.ThisWorker.Pool, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	scene.ThisWorker.Installed = dir
 }
 
 var onlyVersions = []string{"version --json", "cluster version --json"}
@@ -87,8 +79,7 @@ func TestSupportedGoesOn(t *testing.T) {
 
 func TestSealRefusesAKernelOfTheMachinesOwn(t *testing.T) {
 	asWorker(t, "0.1.24", supporttest.Kernel24)
-	t.Setenv("KIND", "efi")
-	asked := supporttest.VX(t, supporttest.GoodVX, supporttest.GoodCluster)
+	asked := supporttest.VXWith(t, supporttest.GoodVX, supporttest.GoodCluster, "efi")
 	err := seal(context.Background(), []string{"mch_one", filepath.Join(t.TempDir(), "evidence")})
 	if got := asked(); !errors.Is(err, support.Err) || len(got) != 3 || got[2] != "machine get mch_one --json" {
 		t.Errorf("vx was asked %q: %v", got, err)
